@@ -57,8 +57,8 @@ Key modules:
     `keeps_versions()`, `normalize()`.
 - `paths.rs` – `Paths::from_env()`. install_root `~/.local/opt/artcraft`, bin `~/.local/bin`,
   applications `~/.local/share/applications`, icons `~/.local/share/icons`, state `~/.local/state/artcraft-hub`,
-  cache `~/.cache/artcraft-hub`. `omarchy_plugin_dir()`, `lock_file()`, `omarchy_theme_file()`,
-  `omarchy_theme_name_file()`, `omarchy_current_dir()`.
+  cache `~/.cache/artcraft-hub`. `omarchy_plugin_dir()`, `lock_file()`, `window_file()` (`state_dir/window.json`),
+  `omarchy_theme_file()`, `omarchy_theme_name_file()`, `omarchy_current_dir()`.
 - `github.rs` – release discovery. `latest()`, `resolve()`, `resolve_conditional()` (ETag/Last-Modified),
   `resolve_tag()`, `plan_from_release()`, `plan_from_parts()` (checksum rules), `select_asset()`,
   `fetch_sums()`, `fetch_sums_bytes()`, `parse_sha256sums()`, `icon_urls()`, `valid_*` validators.
@@ -103,9 +103,30 @@ Native GUI. eframe 0.37 + egui 0.37, glow backend, Wayland + X11 + clipboard.
   - `to_color_image()` thumbnails to 256×256.
   - `local_icon()` prefers icon cache, then hicolor sizes.
   - Footer shows version number (`v{CARGO_PKG_VERSION}`).
-  - Filters (All/Updates/Installed/Not installed), search, keyboard shortcuts, pin/rollback/skip UI.
+  - Filters (All/Updates/Installed/Not installed) as count chips with an empty-state message; search
+    box with Clear; keyboard shortcuts, pin/rollback/skip UI.
+  - `window.rs` – remembered geometry (`window.json` in the state dir, separate from secrets):
+    `Geometry { main, main_maximized, log, selected_app, filter }`, `Rect`, load/save/sanitize.
+    eframe restores initial size (`main_rect()`) and, on X11, `with_position`/`with_maximized`.
+    Geometry is captured from `ViewportInfo` (`outer_rect`/`inner_rect`/`maximized`) each frame,
+    debounced to 600 ms, and saved in `on_exit`.
+    Linux Wayland helper (`hyprland` module): Hyprland hides positions from clients, so the hub
+    floats itself (`hl.dsp.window.float`, legacy `togglefloating` fallback), resizes/moves/centers
+    (`hl.dsp.window.resize/move/center`, legacy `resizewindowpixel`/`movewindowpixel`/`centerwindow`),
+    restores `main_maximized` (`fullscreen`/legacy `fullscreenstate`), then polls `hyprctl clients -j`
+    every 750 ms for floating geometry and reports it over `mpsc`; `snapshot()` on exit catches a
+    final drag. Without saved geometry the first launch floats at 1120×780 centered. On other
+    Wayland compositors only the content size is persisted.
+  - UI polish: pill header tabs (`nav_tab`), filter chips with counts (`filter_chip`), status badge
+    next to the app name, download size/published date/pre-release channel and a link on the
+    release tag, whole detail pane scrolls, Log toolbar (Copy/Clear, line count), theme reloads live
+    after saving settings (`apply_visuals` + `RwLock` palette), window title shows pending updates.
+  - Keyboard: F5/Ctrl+R refresh, Ctrl+F search, Ctrl+U updates, Ctrl+L log, Ctrl+, settings,
+    1–4 filters, Esc closes dialogs. Ctrl shortcuts read modifiers from the key event so fast input
+    cannot release the modifier before the frame is processed.
   - Omarchy theme integration via `theme::Theme::load`.
   - `--version`/`--help` handled in main().
+  - Tests: 4 in the hub binary (`format_date`, `format_size`, geometry sanitize/parse floor).
 - Dependencies: eframe (default_fonts, glow, wayland, x11, clipboard), egui, image (png, webp), serde, serde_json.
 
 ### artcraftctl (`crates/artcraftctl`)
@@ -173,7 +194,7 @@ QML bar widget. Files: `manifest.json`, `BarWidget.qml`, `ArtcraftPanel.qml`, `R
 - Progress messages go through `progress::message()` / `Progress::Message`.
 - CLI prints progress to stderr.
 - Rust edition 2021, rust-version 1.85. Clippy clean (0 warnings).
-- Tests: 44 in artcraft-core. Run `cargo test --workspace`.
+- Tests: 44 in artcraft-core + 4 in artcraft-hub. Run `cargo test --workspace`.
 
 ## Build & install
 
@@ -205,12 +226,18 @@ Uninstall: `./scripts/uninstall.sh [--apps] [--purge]`.
 - The icon cache (`~/.cache/artcraft-hub/icons/`) is populated from embedded data; no network needed.
 - `update-desktop-database` and `gtk-update-icon-cache` should be installed for menu integration.
 - Wayland: GUI uses eframe/glow; set `LIBGL_ALWAYS_SOFTWARE=1` if GL drivers missing.
+- **Window geometry:** stored in `~/.local/state/artcraft-hub/window.json` (not `config.toml`).
+  On Hyprland the hub floats itself by default; it restores position/size/maximized via `hyprctl`
+  Lua dispatchers with legacy fallbacks. Other Wayland compositors cannot give clients a position,
+  so only size is restored. Delete `window.json` to reset placement and last selection.
+- `window.rs` tests and `hyprctl` integration are Linux-only at runtime; the Windows repo has the
+  same module with the Hyprland helper compiled out (`cfg(target_os = "linux")`).
 
 ## Recent changes (summary)
 
 Version history: v0.1.0 initial · v0.1.1 plugin fix · v0.1.2 GUI glyph fix · v0.1.3 TextureCraft ·
 v0.1.4 MaterialCraft · v0.1.5 GPG key handling · v0.1.6 compact settings · v0.1.7 AniCraft ·
-v0.1.8 recognize RC releases.
+v0.1.8 recognize RC releases · v0.1.9 remembered window geometry + UI polish.
 
 - Initial workspace: artcraft-core, artcraft-hub (GUI), artcraftctl (CLI).
 - Bugfix: `icon_paths()` now includes all apps' icons (was only pdfcraft).
@@ -236,3 +263,9 @@ v0.1.8 recognize RC releases.
   keyring (unless `require_gpg_signature` is set).
 - Settings view is now compact (two columns) and scrollable; "Open config folder" works on
   Windows via Explorer.
+- v0.1.9: added `window.rs` + `window.json` remembering main and Log window position/size,
+  max state, selected app and filter. On Hyprland the hub now floats itself and restores its
+  rectangle through `hyprctl` (Lua dispatchers, legacy fallbacks) starting with a centered
+  1120×780 default. UI polish: tab pills, filter counts + empty state, status badge, download
+  size/published date/release link, scrollable detail pane, Log Copy/Clear, live theme reload,
+  update count in the window title, Ctrl+L and Ctrl+, shortcuts. 4 hub tests (48 total).

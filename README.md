@@ -214,9 +214,18 @@ version and the latest available version.
 - **Remove** – removes the program, symlinks, desktop file and icons of the app.
 - **Refresh** – forces a network query instead of the 30-minute cache.
 - **Settings** – VirusTotal key, GitHub token, check interval, icon options, language.
-
-- **Filters & search** – filter by All/Updates/Installed/Not installed, search box, keyboard shortcuts (F5 refresh, Ctrl+F search, Ctrl+U updates, 1–4 filters, Esc close).
-- **Theme** – follows the active Omarchy theme automatically (configurable).
+- **Remembers its place** – the main window and the floating Log window reopen at the exact
+  position and size you left them; the selected app and sidebar filter are restored too.
+  On Hyprland (Omarchy) the hub runs as a floating window so it can be placed freely, and the
+  position is restored through `hyprctl`; on X11 the native window rectangle is used. Other
+  Wayland compositors do not expose window positions to apps, so only the size is restored there.
+- **Log window** – floating log with **Copy** and **Clear** buttons; drag and resize it like the
+  main window and it reopens where you put it.
+- **Filters & search** – filter chips with live counts (All/Updates/Installed/Not installed),
+  search box, and keyboard shortcuts: `F5` or `Ctrl+R` refresh, `Ctrl+F` search, `Ctrl+U` updates,
+  `Ctrl+L` log, `Ctrl+,` settings, `1`–`4` filters, `Esc` close dialogs.
+- **Theme** – follows the active Omarchy theme automatically and applies changes immediately
+  when saved (configurable).
 During a download the GUI shows progress and the current verification stage. Errors are
 explained in plain text (missing key, hash conflict, VirusTotal finding, no release, …).
 
@@ -294,6 +303,7 @@ The plugin also lives in the repository under `plugins/derfleischmann.artcraft/`
 | --- | --- |
 | Configuration (0600) | `~/.config/artcraft-hub/config.toml` |
 | Status / installed versions | `~/.local/state/artcraft-hub/state.json` |
+| Window position/size, last selection | `~/.local/state/artcraft-hub/window.json` |
 | VirusTotal cache | `~/.local/state/artcraft-hub/virustotal-cache.json` |
 | Downloads, icons | `~/.cache/artcraft-hub/` |
 | Installed apps | `~/.local/opt/artcraft/<id>/<version>/` |
@@ -343,7 +353,8 @@ else via editor or in the GUI.
 
 ## How it works
 
-**Release discovery.** Primarily via the GitHub API (`/releases/latest`). As a fallback – for
+**Release discovery.** Primarily via the GitHub API (the full release list, so pre-releases and
+release candidates are recognised as upgrades). As a fallback – for
 example when the API quota is exhausted – the hub queries
 `https://api.storyteller.ai/v1/craft_apps/release_info` once for all apps. Downloads and
 `SHA256SUMS.txt` always come directly from GitHub.
@@ -416,7 +427,7 @@ suitable GL drivers try `LIBGL_ALWAYS_SOFTWARE=1 artcraft-hub`.
 ```bash
 cargo build --workspace              # debug
 cargo build --workspace --release    # release
-cargo test --workspace               # tests (44 in artcraft-core)
+cargo test --workspace               # tests (44 in artcraft-core, 4 in artcraft-hub)
 cargo clippy --workspace --all-targets
 ```
 
@@ -439,6 +450,7 @@ The core logic is free of UI dependencies and is shared by GUI and CLI through
 
 ## Version history
 
+- **v0.1.9** – Remember main and Log window positions/sizes; UI polish (counts, badges, richer app details, scrollable detail view, live theme reload, new shortcuts).
 - **v0.1.8** – Recognize pre-release (RC) versions as latest.
 - **v0.1.7** – Add AniCraft (2D vector animation); 16 supported apps.
 - **v0.1.6** – Compact, scrollable settings view; open config folder works on Windows.
