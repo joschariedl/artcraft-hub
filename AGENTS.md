@@ -107,16 +107,20 @@ Native GUI. eframe 0.37 + egui 0.37, glow backend, Wayland + X11 + clipboard.
     box with Clear; keyboard shortcuts, pin/rollback/skip UI.
   - `window.rs` – remembered geometry (`window.json` in the state dir, separate from secrets):
     `Geometry { main, main_maximized, log, selected_app, filter }`, `Rect`, load/save/sanitize.
-    eframe restores initial size (`main_rect()`) and, on X11, `with_position`/`with_maximized`.
+    eframe restores initial size (`main_rect()`) and, on X11/Windows, `with_position`/`with_maximized`.
     Geometry is captured from `ViewportInfo` (`outer_rect`/`inner_rect`/`maximized`) each frame,
-    debounced to 600 ms, and saved in `on_exit`.
+    debounced to 600 ms. Capture only starts 800 ms after startup (`opened_at`) so transient
+    launch/DPI/maximize sizes are never saved and replayed; saved in `on_exit`.
     Linux Wayland helper (`hyprland` module): Hyprland hides positions from clients, so the hub
-    floats itself (`hl.dsp.window.float`, legacy `togglefloating` fallback), resizes/moves/centers
-    (`hl.dsp.window.resize/move/center`, legacy `resizewindowpixel`/`movewindowpixel`/`centerwindow`),
-    restores `main_maximized` (`fullscreen`/legacy `fullscreenstate`), then polls `hyprctl clients -j`
-    every 750 ms for floating geometry and reports it over `mpsc`; `snapshot()` on exit catches a
-    final drag. Without saved geometry the first launch floats at 1120×780 centered. On other
-    Wayland compositors only the content size is persisted.
+    **honors the workspace layout (tiling / floating / scrolling)**. It never forces floating,
+    centering or resizing: `restore()` returns immediately when `win.floating` is false or when
+    there is no saved rectangle (first run just observes the compositor's placement). Only a
+    window the compositor already mapped floating gets its saved rect restored
+    (`hl.dsp.window.resize/move`, legacy `resizewindowpixel`/`movewindowpixel`) and its saved
+    maximized state (`fullscreen`/legacy `fullscreenstate`). After window rules settle (150 ms and
+    a re-read of `current_window()`), the helper polls `hyprctl clients -j` every 750 ms for
+    floating geometry only and reports changes over `mpsc`; `snapshot()` on exit catches a final
+    drag. On other Wayland compositors only the content size is persisted.
   - UI polish: pill header tabs (`nav_tab`), filter chips with counts (`filter_chip`), status badge
     next to the app name, download size/published date/pre-release channel and a link on the
     release tag, whole detail pane scrolls, Log toolbar (Copy/Clear, line count), theme reloads live
@@ -244,9 +248,11 @@ Uninstall: `./scripts/uninstall.sh [--apps] [--purge]`.
 - `update-desktop-database` and `gtk-update-icon-cache` should be installed for menu integration.
 - Wayland: GUI uses eframe/glow; set `LIBGL_ALWAYS_SOFTWARE=1` if GL drivers missing.
 - **Window geometry:** stored in `~/.local/state/artcraft-hub/window.json` (not `config.toml`).
-  On Hyprland the hub floats itself by default; it restores position/size/maximized via `hyprctl`
-  Lua dispatchers with legacy fallbacks. Other Wayland compositors cannot give clients a position,
-  so only size is restored. Delete `window.json` to reset placement and last selection.
+  On Hyprland the hub honors the workspace layout: tiling/scrolling windows are never forced
+  floating, moved or resized on launch; only an already-floating window restores its saved
+  position/size/maximized state via `hyprctl` (Lua dispatchers with legacy fallbacks). Other
+  Wayland compositors cannot give clients a position, so only size is restored. Delete `window.json`
+  to reset placement and last selection.
 - `window.rs` tests and `hyprctl` integration are Linux-only at runtime; the Windows repo has the
   same module with the Hyprland helper compiled out (`cfg(target_os = "linux")`).
 
@@ -281,10 +287,12 @@ v0.1.8 recognize RC releases · v0.1.9 remembered window geometry + UI polish.
 - Settings view is now compact (two columns) and scrollable; "Open config folder" works on
   Windows via Explorer.
 - v0.1.9: added `window.rs` + `window.json` remembering main and Log window position/size,
-  max state, selected app and filter. On Hyprland the hub now floats itself and restores its
-  rectangle through `hyprctl` (Lua dispatchers, legacy fallbacks) starting with a centered
-  1120×780 default. UI polish: tab pills, filter counts + empty state, status badge, download
-  size/published date/release link, scrollable detail pane, Log Copy/Clear, live theme reload,
-  update count in the window title, Ctrl+L and Ctrl+, shortcuts, equal-height Info/Security
-  boxes with full-width release notes, symmetric 12 px gaps + same padding everywhere, and a
-  responsive 1–4 column masonry grid for settings. 6 hub tests (50 total).
+  max state, selected app and filter. On Hyprland the workspace layout (tiling/floating/scrolling)
+  is honored: no forced floating, centering or resizing on launch; saved geometry is restored
+  through `hyprctl` (Lua dispatchers, legacy fallbacks) only when the compositor already maps the
+  window floating. Startup geometry capture waits 800 ms to ignore transient placements (Windows,
+  X11, DPI/maximize changes). UI polish: tab pills, filter counts + empty state, status badge,
+  download size/published date/release link, scrollable detail pane, Log Copy/Clear, live theme
+  reload, update count in the window title, Ctrl+L and Ctrl+, shortcuts, equal-height
+  Info/Security boxes with full-width release notes, symmetric 12 px gaps + same padding
+  everywhere, and a responsive 1–4 column masonry grid for settings. 6 hub tests (50 total).

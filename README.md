@@ -216,9 +216,12 @@ version and the latest available version.
 - **Settings** – VirusTotal key, GitHub token, check interval, icon options, language.
 - **Remembers its place** – the main window and the floating Log window reopen at the exact
   position and size you left them; the selected app and sidebar filter are restored too.
-  On Hyprland (Omarchy) the hub runs as a floating window so it can be placed freely, and the
-  position is restored through `hyprctl`; on X11 the native window rectangle is used. Other
-  Wayland compositors do not expose window positions to apps, so only the size is restored there.
+  On Hyprland (Omarchy) the hub **honors the workspace layout**: tiling and scrolling workspaces
+  stay fully in control (no forced floating, centering or resizing on launch), while a window the
+  compositor already places floating (floating workspace or float rule) restores its saved
+  rectangle through `hyprctl`. On X11 the native window rectangle is used. Other Wayland
+  compositors do not expose window positions to apps, so only the size is restored there.
+  A short startup guard prevents transient placement/DPI sizes from being saved.
 - **Log window** – floating log with **Copy** and **Clear** buttons; drag and resize it like the
   main window and it reopens where you put it.
 - **Responsive layout** – on the app page, Info and Security sit side by side as equal-height boxes
