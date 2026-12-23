@@ -221,6 +221,11 @@ version and the latest available version.
   Wayland compositors do not expose window positions to apps, so only the size is restored there.
 - **Log window** – floating log with **Copy** and **Clear** buttons; drag and resize it like the
   main window and it reopens where you put it.
+- **Responsive layout** – on the app page, Info and Security sit side by side as equal-height boxes
+  (when the window is wide enough) with full-width Release notes underneath. Settings cards flow
+  into a masonry grid of as many equal-width columns as fit (1–4), packed shortest-column-first,
+  so wide windows use their space instead of leaving empty areas. Every box is separated by the
+  same 12 px gap horizontally and vertically and uses symmetric inner padding.
 - **Filters & search** – filter chips with live counts (All/Updates/Installed/Not installed),
   search box, and keyboard shortcuts: `F5` or `Ctrl+R` refresh, `Ctrl+F` search, `Ctrl+U` updates,
   `Ctrl+L` log, `Ctrl+,` settings, `1`–`4` filters, `Esc` close dialogs.
@@ -427,7 +432,7 @@ suitable GL drivers try `LIBGL_ALWAYS_SOFTWARE=1 artcraft-hub`.
 ```bash
 cargo build --workspace              # debug
 cargo build --workspace --release    # release
-cargo test --workspace               # tests (44 in artcraft-core, 4 in artcraft-hub)
+cargo test --workspace               # tests (44 in artcraft-core, 6 in artcraft-hub)
 cargo clippy --workspace --all-targets
 ```
 
@@ -450,7 +455,7 @@ The core logic is free of UI dependencies and is shared by GUI and CLI through
 
 ## Version history
 
-- **v0.1.9** – Remember main and Log window positions/sizes; UI polish (counts, badges, richer app details, scrollable detail view, live theme reload, new shortcuts).
+- **v0.1.9** – Remember main and Log window positions/sizes; UI polish (counts, badges, richer app details, scrollable detail view, live theme reload, new shortcuts); equal-height Info/Security row with full-width release notes and a responsive masonry grid for the Settings cards.
 - **v0.1.8** – Recognize pre-release (RC) versions as latest.
 - **v0.1.7** – Add AniCraft (2D vector animation); 16 supported apps.
 - **v0.1.6** – Compact, scrollable settings view; open config folder works on Windows.

@@ -121,12 +121,29 @@ Native GUI. eframe 0.37 + egui 0.37, glow backend, Wayland + X11 + clipboard.
     next to the app name, download size/published date/pre-release channel and a link on the
     release tag, whole detail pane scrolls, Log toolbar (Copy/Clear, line count), theme reloads live
     after saving settings (`apply_visuals` + `RwLock` palette), window title shows pending updates.
+  - Responsive layout: app details put Info and Security in an equal-height two-column row when
+    `available_width() >= 640` (otherwise stacked). `detail_row_height` pads the shorter card via
+    `ui.set_min_height`; each card returns its natural content height (cursor delta) so the next
+    frame matches both boxes. Release notes always render full width below the row.
+  - Settings masonry grid (`masonry_columns`, `masonry_assign`, `masonry_grid`): equal-width
+    columns clamped to 1–4 by width; `masonry_assign` greedily picks the shortest column from
+    estimated heights (3-column order puts VirusTotal+GitHub together, Behaviour and Advanced in
+    their own columns; 2 columns balance VirusTotal+Advanced vs GitHub+Behaviour). Cards call
+    `ui.set_min_width(ui.available_width())` so every card fills its column; text edits size to
+    the column width.
+  - Symmetric spacing: `CARD_GAP = 12.0` is used between every pair of boxes horizontally and
+    vertically. `card_columns` temporarily sets `item_spacing.x = CARD_GAP` for `ui.columns` and
+    restores 8 px inner spacing inside columns; `card_gap` tops up after egui's auto 8 px vertical
+    spacing so each gap totals 12 px (detail row → notes, masonry cards, sidebar rows, before the
+    Save buttons). Card inner margins are symmetric: `Margin::same(14)` for detail cards (and the
+    VT warning) and `Margin::same(12)` for settings cards.
   - Keyboard: F5/Ctrl+R refresh, Ctrl+F search, Ctrl+U updates, Ctrl+L log, Ctrl+, settings,
     1–4 filters, Esc closes dialogs. Ctrl shortcuts read modifiers from the key event so fast input
     cannot release the modifier before the frame is processed.
   - Omarchy theme integration via `theme::Theme::load`.
   - `--version`/`--help` handled in main().
-  - Tests: 4 in the hub binary (`format_date`, `format_size`, geometry sanitize/parse floor).
+  - Tests: 6 in the hub binary (`format_date`, `format_size`, masonry column count/packing, and the
+    two `window.rs` geometry sanitize/parse tests).
 - Dependencies: eframe (default_fonts, glow, wayland, x11, clipboard), egui, image (png, webp), serde, serde_json.
 
 ### artcraftctl (`crates/artcraftctl`)
@@ -194,7 +211,7 @@ QML bar widget. Files: `manifest.json`, `BarWidget.qml`, `ArtcraftPanel.qml`, `R
 - Progress messages go through `progress::message()` / `Progress::Message`.
 - CLI prints progress to stderr.
 - Rust edition 2021, rust-version 1.85. Clippy clean (0 warnings).
-- Tests: 44 in artcraft-core + 4 in artcraft-hub. Run `cargo test --workspace`.
+- Tests: 44 in artcraft-core + 6 in artcraft-hub. Run `cargo test --workspace`.
 
 ## Build & install
 
@@ -268,4 +285,6 @@ v0.1.8 recognize RC releases · v0.1.9 remembered window geometry + UI polish.
   rectangle through `hyprctl` (Lua dispatchers, legacy fallbacks) starting with a centered
   1120×780 default. UI polish: tab pills, filter counts + empty state, status badge, download
   size/published date/release link, scrollable detail pane, Log Copy/Clear, live theme reload,
-  update count in the window title, Ctrl+L and Ctrl+, shortcuts. 4 hub tests (48 total).
+  update count in the window title, Ctrl+L and Ctrl+, shortcuts, equal-height Info/Security
+  boxes with full-width release notes, symmetric 12 px gaps + same padding everywhere, and a
+  responsive 1–4 column masonry grid for settings. 6 hub tests (50 total).
