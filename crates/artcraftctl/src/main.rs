@@ -136,6 +136,9 @@ enum Command {
         /// Follow the active Omarchy theme
         #[arg(long)]
         follow_omarchy_theme: Option<bool>,
+        /// Also consider explicit beta releases (never RC/nightly/untagged)
+        #[arg(long)]
+        include_beta: Option<bool>,
         /// Require GitHub provenance attestations for every install
         #[arg(long)]
         require_attestations: Option<bool>,
@@ -376,6 +379,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             parallel_checks,
             network_retries,
             follow_omarchy_theme,
+            include_beta,
             require_attestations,
             require_signed_manifest,
             require_gpg_signature,
@@ -408,6 +412,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             }
             if let Some(value) = follow_omarchy_theme {
                 cfg.follow_omarchy_theme = value;
+                changed = true;
+            }
+            if let Some(value) = include_beta {
+                cfg.include_beta_releases = value;
                 changed = true;
             }
             if let Some(value) = require_attestations {
@@ -480,6 +488,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 println!(
                     "  Follow Omarchy theme: {}",
                     if cfg.follow_omarchy_theme { "yes" } else { "no" }
+                );
+                println!(
+                    "  Include beta releases: {}",
+                    if cfg.include_beta_releases { "yes" } else { "no" }
                 );
             }
             Ok(ExitCode::SUCCESS)

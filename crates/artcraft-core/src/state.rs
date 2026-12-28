@@ -18,7 +18,7 @@ use crate::error::Result;
 use crate::github::ReleasePlan;
 use crate::paths::{Paths, sanitize_component};
 use crate::time::now_unix;
-use crate::version::ReleaseVersion;
+use crate::version::{ReleaseChannel, ReleaseVersion};
 
 /// One installed app version.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -74,6 +74,19 @@ pub struct CachedRelease {
     pub etag: Option<String>,
     #[serde(default)]
     pub last_modified: Option<String>,
+    /// Which channel this plan was resolved for (false = stable only,
+    /// true = stable + explicit beta). Changing the setting never reuses a
+    /// plan from the other channel.
+    #[serde(default)]
+    pub include_beta: bool,
+}
+
+fn cached_plan_allowed(cached: &CachedRelease, include_beta: bool) -> bool {
+    match ReleaseVersion::parse(&cached.plan.tag).channel() {
+        ReleaseChannel::Stable => !cached.plan.prerelease,
+        ReleaseChannel::Beta => include_beta,
+        ReleaseChannel::Other => false,
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -177,8 +190,34 @@ impl State {
         }
     }
 
+    /// Cached plan for one update channel. A plan resolved for the other
+    /// channel is ignored, so toggling beta cannot surface the wrong release.
+    pub fn cached_plan_for(
+        &self,
+        id: &str,
+        ttl_secs: i64,
+        now: i64,
+        include_beta: bool,
+    ) -> Option<&ReleasePlan> {
+        let entry = self.cached_release_for(id, include_beta)?;
+        if now.saturating_sub(entry.fetched_at) <= ttl_secs {
+            Some(&entry.plan)
+        } else {
+            None
+        }
+    }
+
     pub fn cached_release(&self, id: &str) -> Option<&CachedRelease> {
         self.releases.get(id)
+    }
+
+    /// Cached release for one update channel (see [`Self::cached_plan_for`]).
+    /// The tag itself is re-validated too, so stale entries written by older
+    /// versions (nightly/RC/untagged plans) can never be offered again.
+    pub fn cached_release_for(&self, id: &str, include_beta: bool) -> Option<&CachedRelease> {
+        self.releases.get(id).filter(|cached| {
+            cached.include_beta == include_beta && cached_plan_allowed(cached, include_beta)
+        })
     }
 
     pub fn store_plan(&mut self, plan: &ReleasePlan, now: i64) {
@@ -192,6 +231,17 @@ impl State {
         etag: Option<String>,
         last_modified: Option<String>,
     ) {
+        self.store_plan_with_validators_for(plan, now, etag, last_modified, false);
+    }
+
+    pub fn store_plan_with_validators_for(
+        &mut self,
+        plan: &ReleasePlan,
+        now: i64,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        include_beta: bool,
+    ) {
         self.releases.insert(
             plan.app_id.clone(),
             CachedRelease {
@@ -199,6 +249,7 @@ impl State {
                 plan: plan.clone(),
                 etag,
                 last_modified,
+                include_beta,
             },
         );
     }
@@ -436,6 +487,34 @@ mod tests {
         state.store_plan(&plan("v1.0.0"), 100);
         assert!(state.cached_plan("gridcraft", 60, 150).is_some());
         assert!(state.cached_plan("gridcraft", 60, 200).is_none());
+    }
+
+    #[test]
+    fn cached_plans_are_channel_scoped() {
+        let mut state = State::default();
+        state.store_plan_with_validators_for(
+            &plan("v0.26.0-beta.1"),
+            100,
+            None,
+            None,
+            true,
+        );
+        assert!(state.cached_plan_for("gridcraft", 60, 150, true).is_some());
+        assert!(state.cached_plan_for("gridcraft", 60, 150, false).is_none());
+        assert!(state.cached_release_for("gridcraft", false).is_none());
+
+        state.store_plan_with_validators_for(&plan("v0.24.6"), 100, None, None, false);
+        assert!(state.cached_plan_for("gridcraft", 60, 150, false).is_some());
+        assert!(state.cached_plan_for("gridcraft", 60, 150, true).is_none());
+
+        // A stale nightly/untagged/RC plan from an older build is ignored even
+        // when stored under the stable channel flag.
+        for tag in ["v0.26.0-nightly.1.gabc", "v0.26.0-rc.1", "untagged-d44b3694"] {
+            let mut state = State::default();
+            state.store_plan_with_validators_for(&plan(tag), 100, None, None, false);
+            assert!(state.cached_plan_for("gridcraft", 60, 150, false).is_none(), "{tag}");
+            assert!(state.cached_plan_for("gridcraft", 60, 150, true).is_none(), "{tag}");
+        }
     }
 
     #[test]

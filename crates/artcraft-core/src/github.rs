@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::net;
 use crate::time;
-use crate::version::ReleaseVersion;
+use crate::version::{ReleaseChannel, ReleaseVersion};
 
 pub const GITHUB_API: &str = "https://api.github.com";
 pub const FEED_URL: &str = "https://api.storyteller.ai/v1/craft_apps/release_info";
@@ -129,7 +129,7 @@ pub fn latest(app: &AppDef, cfg: &Config) -> Result<Release> {
     };
     match from_api {
         Ok(release) => Ok(release),
-        Err(api_error) => match fetch_feed(&agent, app, attempts) {
+        Err(api_error) => match fetch_feed(&agent, app, Some(cfg.include_beta_releases), attempts) {
             Ok(release) => Ok(release),
             Err(feed_error) => Err(match api_error {
                 // Rate limiting is the actionable cause; the feed often lacks
@@ -189,7 +189,7 @@ pub fn resolve_conditional(
                 not_modified: false,
             })
         }
-        Err(api_error) => match fetch_feed(&agent, app, attempts) {
+        Err(api_error) => match fetch_feed(&agent, app, Some(cfg.include_beta_releases), attempts) {
             Ok(release) => {
                 let plan = match cached_plan.filter(|plan| plan.tag == release.tag) {
                     Some(cached) => cached.clone(),
@@ -239,7 +239,8 @@ pub fn resolve_tag(app: &AppDef, tag: &str, cfg: &Config) -> Result<ReleasePlan>
         403 | 429 => {
             // The feed only mirrors the latest release, but that is still
             // better than failing for the most common explicit version.
-            match fetch_feed(&agent, app, attempts) {
+            // An explicitly requested tag is not channel-filtered.
+            match fetch_feed(&agent, app, None, attempts) {
                 Ok(release) if release.tag == tag => {
                     plan_from_release_with_agent(&agent, app, &release, cfg, attempts)
                 }
@@ -533,7 +534,8 @@ fn fetch_github_meta(
     match reply.status {
         304 => Ok(GithubMeta::NotModified),
         200 => {
-            let release = parse_github_releases(&reply.body_text(), app.repo)?;
+            let release =
+                parse_github_releases(&reply.body_text(), app.repo, cfg.include_beta_releases)?;
             Ok(GithubMeta::Release {
                 release: Box::new(release),
                 etag: reply.etag,
@@ -555,14 +557,36 @@ pub fn parse_github_release(json: &str, repo: &str) -> Result<Release> {
     release_from_value(&value, repo)
 }
 
+/// Classifies a release for update selection. A plain semver tag only counts
+/// as stable when GitHub does not flag the release as a pre-release; explicit
+/// beta tags are beta regardless of the flag; everything else (RC, nightly,
+/// alpha, untagged/non-semver) is ignored.
+fn release_channel(release: &Release) -> ReleaseChannel {
+    match ReleaseVersion::parse(&release.tag).channel() {
+        ReleaseChannel::Stable if !release.prerelease => ReleaseChannel::Stable,
+        ReleaseChannel::Beta => ReleaseChannel::Beta,
+        _ => ReleaseChannel::Other,
+    }
+}
+
+fn allowed_by_channel(release: &Release, include_beta: bool) -> bool {
+    match release_channel(release) {
+        ReleaseChannel::Stable => true,
+        ReleaseChannel::Beta => include_beta,
+        ReleaseChannel::Other => false,
+    }
+}
+
 /// Parses `GET /repos/<repo>/releases` (a JSON array) and returns the highest
-/// version, including pre-releases (release candidates).
-pub fn parse_github_releases(json: &str, repo: &str) -> Result<Release> {
+/// eligible version: stable releases only, plus explicit beta releases when
+/// `include_beta` is set. Drafts, RC/nightly/alpha releases, non-semver tags
+/// and releases flagged `prerelease` with a plain tag are skipped.
+pub fn parse_github_releases(json: &str, repo: &str, include_beta: bool) -> Result<Release> {
     let value: Value = serde_json::from_str(json)?;
     let list = value
         .as_array()
         .ok_or_else(|| Error::Other("expected a release list".into()))?;
-    let mut best: Option<Release> = None;
+    let mut best: Option<(Release, semver::Version)> = None;
     for entry in list {
         if entry.get("draft").and_then(Value::as_bool).unwrap_or(false) {
             continue;
@@ -570,18 +594,21 @@ pub fn parse_github_releases(json: &str, repo: &str) -> Result<Release> {
         let Ok(release) = release_from_value(entry, repo) else {
             continue;
         };
-        match &best {
-            None => best = Some(release),
-            Some(current) => {
-                if ReleaseVersion::parse(&release.tag).cmp_version(&ReleaseVersion::parse(&current.tag))
-                    == std::cmp::Ordering::Greater
-                {
-                    best = Some(release);
-                }
-            }
+        if !allowed_by_channel(&release, include_beta) {
+            continue;
+        }
+        let Some(version) = ReleaseVersion::parse(&release.tag).parsed else {
+            continue;
+        };
+        let better = best
+            .as_ref()
+            .is_none_or(|(_, current)| version > *current);
+        if better {
+            best = Some((release, version));
         }
     }
-    best.ok_or_else(|| Error::NoRelease(repo.to_string()))
+    best.map(|(release, _)| release)
+        .ok_or_else(|| Error::NoRelease(repo.to_string()))
 }
 
 fn release_from_value(value: &Value, repo: &str) -> Result<Release> {
@@ -671,7 +698,12 @@ fn release_from_value(value: &Value, repo: &str) -> Result<Release> {
 // Storyteller feed
 // ---------------------------------------------------------------------------
 
-fn fetch_feed(agent: &ureq::Agent, app: &AppDef, attempts: u32) -> Result<Release> {
+fn fetch_feed(
+    agent: &ureq::Agent,
+    app: &AppDef,
+    include_beta: Option<bool>,
+    attempts: u32,
+) -> Result<Release> {
     let reply = net::get_retry(
         agent,
         FEED_URL,
@@ -685,9 +717,18 @@ fn fetch_feed(agent: &ureq::Agent, app: &AppDef, attempts: u32) -> Result<Releas
             reply.status
         )));
     }
-    parse_feed(&reply.body_text(), app).ok_or_else(|| {
+    let release = parse_feed(&reply.body_text(), app).ok_or_else(|| {
         Error::NoRelease(format!("{} (neither GitHub nor the feed)", app.name))
-    })
+    })?;
+    if let Some(include_beta) = include_beta {
+        if !allowed_by_channel(&release, include_beta) {
+            return Err(Error::NoRelease(format!(
+                "{} (feed release {} is not in the selected channel)",
+                app.name, release.tag
+            )));
+        }
+    }
+    Ok(release)
 }
 
 /// Reads one app's entry from the Storyteller feed. Only releases whose
@@ -1041,6 +1082,63 @@ deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef *other.tar.gz
             plan_from_parts(app("gridcraft"), &release, Some(&tampered), &cfg),
             Err(Error::ChecksumConflict(_))
         ));
+    }
+
+    #[test]
+    fn release_list_uses_only_stable_or_explicit_beta() {
+        let json = r#"[
+            {"tag_name": "v0.24.6-nightly.20261228.1.g364af956a07d", "prerelease": true},
+            {"tag_name": "v0.25.0-rc.1", "prerelease": true},
+            {"tag_name": "v0.26.0-beta.1", "prerelease": true},
+            {"tag_name": "v0.24.5-beta.1", "prerelease": true},
+            {"tag_name": "untagged-d44b36947093edc2685d", "prerelease": true},
+            {"tag_name": "v0.24.6", "prerelease": false},
+            {"tag_name": "v0.24.4", "prerelease": false},
+            {"tag_name": "v0.99.0", "prerelease": false, "draft": true}
+        ]"#;
+        let stable = parse_github_releases(json, "storytold/photocraft", false).unwrap();
+        assert_eq!(stable.tag, "v0.24.6");
+        let beta = parse_github_releases(json, "storytold/photocraft", true).unwrap();
+        assert_eq!(beta.tag, "v0.26.0-beta.1");
+    }
+
+    #[test]
+    fn plain_tags_never_bypass_the_prerelease_flag() {
+        let json = r#"[
+            {"tag_name": "v0.25.0", "prerelease": true},
+            {"tag_name": "v0.24.6", "prerelease": false}
+        ]"#;
+        let release = parse_github_releases(json, "storytold/photocraft", true).unwrap();
+        assert_eq!(release.tag, "v0.24.6");
+    }
+
+    #[test]
+    fn only_explicit_beta_qualifies_for_the_beta_channel() {
+        for tag in [
+            "v0.26.0-beta.1",
+            "v0.26.0-beta",
+            "v0.26.0-beta2",
+            "v0.26.0-beta-2",
+        ] {
+            let json = format!(
+                r#"[{{"tag_name": "v0.24.6", "prerelease": false}}, {{"tag_name": "{tag}", "prerelease": true}}]"#
+            );
+            let release = parse_github_releases(&json, "storytold/photocraft", true).unwrap();
+            assert_eq!(release.tag, tag);
+        }
+        for tag in [
+            "v0.26.0-rc.1",
+            "v0.26.0-nightly.20261228.1.g364af956a07d",
+            "v0.26.0-alpha.1",
+            "v0.26.0-betafoo",
+            "untagged-d44b36947093edc2685d",
+        ] {
+            let json = format!(
+                r#"[{{"tag_name": "v0.24.6", "prerelease": false}}, {{"tag_name": "{tag}", "prerelease": true}}]"#
+            );
+            let release = parse_github_releases(&json, "storytold/photocraft", true).unwrap();
+            assert_eq!(release.tag, "v0.24.6", "{tag}");
+        }
     }
 
     #[test]

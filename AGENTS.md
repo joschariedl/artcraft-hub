@@ -52,7 +52,7 @@ Key modules:
   check_interval_minutes, require_sha256sums, install_1024_icons, keep_versions, parallel_checks,
   network_retries, verify_attestations, require_attestations, verify_signed_manifest,
   require_signed_manifest, require_gpg_signature, gpg_keyring, gpg_trusted_fingerprints,
-  follow_omarchy_theme, vt (VtConfig), language (default "en").
+  follow_omarchy_theme, include_beta_releases (default false), vt (VtConfig), language (default "en").
   - `vt_key()`, `github_token()` resolve env fallbacks. `metadata_ttl_secs()`, `network_attempts()`,
     `keeps_versions()`, `normalize()`.
 - `paths.rs` – `Paths::from_env()`. install_root `~/.local/opt/artcraft`, bin `~/.local/bin`,
@@ -63,6 +63,12 @@ Key modules:
   `resolve_tag()`, `plan_from_release()`, `plan_from_parts()` (checksum rules), `select_asset()`,
   `fetch_sums()`, `fetch_sums_bytes()`, `parse_sha256sums()`, `icon_urls()`, `valid_*` validators.
   Feed URL: `https://api.storyteller.ai/v1/craft_apps/release_info`.
+  - `parse_github_releases(json, repo, include_beta)` selects the highest eligible release from
+    `/releases?per_page=100`: stable semver tags with GitHub `prerelease == false`; explicit
+    `-beta*` tags only when `include_beta`; drafts, RC, nightly, alpha/preview, plain tags
+    flagged prerelease and non-semver/untagged tags are skipped (`release_channel`). Feed
+    releases are checked with the same `allowed_by_channel`; `resolve_tag` bypasses the filter
+    for an explicitly requested tag.
 - `vt.rs` – `VtClient`, `VtResult`, `Verdict`, `Stats`, `VtCache`. URL-scan flow: file_report → submit_url →
   poll → url_report → hash comparison. `invalidate()`, `new()`, `check()`. Rate limiting (16s), 7-day cache.
   - `VtResult::permalink()` / `permalink_with()` link to `/gui/file/<sha256>` and `/gui/url/<base64url>`.
@@ -76,11 +82,15 @@ Key modules:
 - `ops.rs` – high-level ops shared by GUI and CLI: `check_all()`, `install()`, `install_version()`,
   `upgrade_all()`, `uninstall()`, `doctor()`, `vt_recheck()`, `open_app()`, `prune_download_cache()`,
   `version_label()`, `installed_dir()`, `pin()`, `unpin()`, `skip()`, `unskip()`, `rollback()`,
-  `is_managed()`. Locking + parallel checks + trust checks integrated.
-- `state.rs` – `State` (installed map, cached releases with etag/last_modified, checked_at, history,
-  pins, skipped). `reconcile()` scans disk and rebuilds history. `scan_versions()`, `scan_installed()`,
-  `record_history()`, `rollback_target()`, `find_version()`, pin/skip helpers.
-- `version.rs` – `ReleaseVersion` parsing/comparison.
+  `is_managed()`. Locking + parallel checks + trust checks integrated. Uses channel-aware cache
+  helpers (`cached_release_for`, `cached_plan_for`, `store_plan_with_validators_for` with
+  `cfg.include_beta_releases`) so a plan from the other channel is never reused.
+- `state.rs` – `State` (installed map, cached releases with etag/last_modified/include_beta,
+  checked_at, history, pins, skipped). `reconcile()` scans disk and rebuilds history.
+  `scan_versions()`, `scan_installed()`, `record_history()`, `rollback_target()`, `find_version()`,
+  `cached_release_for()`, `cached_plan_for()`, `store_plan_with_validators_for()`, pin/skip helpers.
+- `version.rs` – `ReleaseVersion` parsing/comparison and `ReleaseChannel` classification
+  (`Stable`, `Beta` for explicit `beta`/`betaN`/`beta-N` identifiers, `Other` for everything else).
 - `progress.rs` – `Progress` enum (Message, Download).
 - `net.rs` – `ureq` wrapper: `agent()`, `get()`, `get_retry()` (backoff + Retry-After), `post_form()`,
   `is_retryable_status()`. `http_status_as_error(false)`.
@@ -215,7 +225,7 @@ QML bar widget. Files: `manifest.json`, `BarWidget.qml`, `ArtcraftPanel.qml`, `R
 - Progress messages go through `progress::message()` / `Progress::Message`.
 - CLI prints progress to stderr.
 - Rust edition 2021, rust-version 1.85. Clippy clean (0 warnings).
-- Tests: 44 in artcraft-core + 6 in artcraft-hub. Run `cargo test --workspace`.
+- Tests: 49 in artcraft-core + 6 in artcraft-hub. Run `cargo test --workspace`.
 
 ## Build & install
 
@@ -227,6 +237,10 @@ cargo build --workspace --release
 ```
 
 Uninstall: `./scripts/uninstall.sh [--apps] [--purge]`.
+
+Release workflow: `.github/workflows/release.yml` runs on `v*` tags and only creates the release
+with `gh release create <tag> --generate-notes --verify-tag` (source archives only; the Linux
+workflow intentionally runs no build/test step — no Linux artifact or compilation).
 
 ## Common pitfalls
 
@@ -255,12 +269,16 @@ Uninstall: `./scripts/uninstall.sh [--apps] [--purge]`.
   to reset placement and last selection.
 - `window.rs` tests and `hyprctl` integration are Linux-only at runtime; the Windows repo has the
   same module with the Hyprland helper compiled out (`cfg(target_os = "linux")`).
+- The Windows-only mixed-DPI drag bug is a winit 0.30 Windows issue (`WM_DPICHANGED`); the
+  Windows repo pins the `storytold/winit` backport (`[patch.crates-io]`). Linux/Wayland is not
+  affected because the compositor handles placement and scaling.
 
 ## Recent changes (summary)
 
 Version history: v0.1.0 initial · v0.1.1 plugin fix · v0.1.2 GUI glyph fix · v0.1.3 TextureCraft ·
 v0.1.4 MaterialCraft · v0.1.5 GPG key handling · v0.1.6 compact settings · v0.1.7 AniCraft ·
-v0.1.8 recognize RC releases · v0.1.9 remembered window geometry + UI polish.
+v0.1.8 recognize RC releases · v0.1.9 remembered window geometry + UI polish ·
+v0.1.10 stable/beta release channels + release workflow.
 
 - Initial workspace: artcraft-core, artcraft-hub (GUI), artcraftctl (CLI).
 - Bugfix: `icon_paths()` now includes all apps' icons (was only pdfcraft).
@@ -295,4 +313,11 @@ v0.1.8 recognize RC releases · v0.1.9 remembered window geometry + UI polish.
   download size/published date/release link, scrollable detail pane, Log Copy/Clear, live theme
   reload, update count in the window title, Ctrl+L and Ctrl+, shortcuts, equal-height
   Info/Security boxes with full-width release notes, symmetric 12 px gaps + same padding
-  everywhere, and a responsive 1–4 column masonry grid for settings. 6 hub tests (50 total).
+  everywhere, and a responsive 1–4 column masonry grid for settings. 6 hub tests.
+- v0.1.10: stable-only release selection (RC, nightly, alpha/preview, plain prerelease-flagged
+  and non-semver/untagged tags are ignored) with an opt-in Beta channel toggle in Settings /
+  config `include_beta_releases` that adds only explicit `-beta*` releases; `artcraftctl config
+  --include-beta true|false`; channel-scoped + tag-validated release cache; GUI forces a refresh
+  when the toggle changes. 5 new core tests (49 core + 6 hub = 55 total). Added
+  `.github/workflows/release.yml` (tag `v*` → source-only GitHub release with generated notes;
+  no Linux build step or artifact).

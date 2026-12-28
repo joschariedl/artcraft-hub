@@ -49,6 +49,10 @@ pub struct Config {
     pub gpg_trusted_fingerprints: Vec<String>,
     /// Follow the active Omarchy theme instead of the built-in palette.
     pub follow_omarchy_theme: bool,
+    /// Also consider explicit beta releases (`-beta*`) as updates. Stable
+    /// releases are always included. Release candidates, nightlies, alphas and
+    /// untagged builds are never considered, even when this is enabled.
+    pub include_beta_releases: bool,
     pub vt: VtConfig,
     /// UI language for the hub (`de` or `en`). Only `de` is complete today.
     pub language: String,
@@ -89,6 +93,7 @@ impl Default for Config {
             gpg_keyring: String::new(),
             gpg_trusted_fingerprints: Vec::new(),
             follow_omarchy_theme: true,
+            include_beta_releases: false,
             vt: VtConfig::default(),
             language: "en".to_string(),
         }

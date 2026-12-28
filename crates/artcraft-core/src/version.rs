@@ -1,5 +1,17 @@
 use std::cmp::Ordering;
 
+/// Which update channel a release tag belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseChannel {
+    /// A plain semver release without a pre-release part.
+    Stable,
+    /// An explicit beta, e.g. `v1.2.0-beta`, `v1.2.0-beta.1` or `v1.2.0-beta2`.
+    /// Release candidates, nightlies, alphas and untagged builds are *not* beta.
+    Beta,
+    /// Anything else: RC, nightly, alpha, preview, non-semver/untagged tags.
+    Other,
+}
+
 /// A release tag such as `v0.13.0` or `0.13.0`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseVersion {
@@ -29,6 +41,39 @@ impl ReleaseVersion {
         let installed = ReleaseVersion::parse(installed);
         self.cmp_version(&installed) == Ordering::Greater
     }
+
+    /// Classifies the tag into the stable, explicit-beta or other channel.
+    pub fn channel(&self) -> ReleaseChannel {
+        let Some(parsed) = &self.parsed else {
+            return ReleaseChannel::Other;
+        };
+        if parsed.pre.is_empty() {
+            return ReleaseChannel::Stable;
+        }
+        let first = parsed.pre.as_str().split('.').next().unwrap_or("");
+        if is_beta_identifier(first) {
+            ReleaseChannel::Beta
+        } else {
+            ReleaseChannel::Other
+        }
+    }
+}
+
+fn is_beta_identifier(identifier: &str) -> bool {
+    let lower = identifier.to_ascii_lowercase();
+    if lower == "beta" {
+        return true;
+    }
+    match lower.strip_prefix("beta") {
+        // Accept `beta1`, `beta-1`, `beta2` but not arbitrary words like `betafoo`.
+        Some(rest) => {
+            !rest.is_empty()
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == '-')
+        }
+        None => false,
+    }
 }
 
 impl std::fmt::Display for ReleaseVersion {
@@ -55,5 +100,28 @@ mod tests {
         let latest = ReleaseVersion::parse("v1.0.0-beta.2");
         assert!(latest.is_newer_than("1.0.0-beta.1"));
         assert!(!latest.is_newer_than("1.0.0"));
+    }
+
+    #[test]
+    fn classifies_release_channels() {
+        assert_eq!(ReleaseVersion::parse("v0.24.6").channel(), ReleaseChannel::Stable);
+        assert_eq!(ReleaseVersion::parse("0.24.6+build").channel(), ReleaseChannel::Stable);
+
+        assert_eq!(ReleaseVersion::parse("v1.0.0-beta").channel(), ReleaseChannel::Beta);
+        assert_eq!(ReleaseVersion::parse("v1.0.0-beta.1").channel(), ReleaseChannel::Beta);
+        assert_eq!(ReleaseVersion::parse("v1.0.0-beta2").channel(), ReleaseChannel::Beta);
+        assert_eq!(ReleaseVersion::parse("v1.0.0-beta-2").channel(), ReleaseChannel::Beta);
+
+        for tag in [
+            "v0.24.0-rc.1",
+            "v0.24.6-nightly.20261228.1.g364af956a07d",
+            "v1.0.0-alpha.1",
+            "v1.0.0-preview.1",
+            "v1.0.0-betafoo",
+            "untagged-d44b36947093edc2685d",
+            "latest",
+        ] {
+            assert_eq!(ReleaseVersion::parse(tag).channel(), ReleaseChannel::Other, "{tag}");
+        }
     }
 }

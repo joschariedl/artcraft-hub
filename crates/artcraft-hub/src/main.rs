@@ -24,6 +24,7 @@ use artcraft_core::progress::Progress;
 use artcraft_core::vt::{self, VtCache};
 
 use artcraft_core::theme::Theme;
+use artcraft_core::version::{ReleaseChannel, ReleaseVersion};
 use std::sync::OnceLock;
 
 mod window;
@@ -264,6 +265,7 @@ struct SettingsDraft {
     parallel_checks: u64,
     network_retries: u64,
     follow_omarchy_theme: bool,
+    include_beta_releases: bool,
     require_attestations: bool,
     require_signed_manifest: bool,
     require_gpg_signature: bool,
@@ -284,6 +286,7 @@ impl SettingsDraft {
             parallel_checks: cfg.parallel_checks,
             network_retries: cfg.network_retries,
             follow_omarchy_theme: cfg.follow_omarchy_theme,
+            include_beta_releases: cfg.include_beta_releases,
             require_attestations: cfg.require_attestations,
             require_signed_manifest: cfg.require_signed_manifest,
             require_gpg_signature: cfg.require_gpg_signature,
@@ -303,6 +306,7 @@ impl SettingsDraft {
         cfg.parallel_checks = self.parallel_checks;
         cfg.network_retries = self.network_retries;
         cfg.follow_omarchy_theme = self.follow_omarchy_theme;
+        cfg.include_beta_releases = self.include_beta_releases;
         cfg.require_attestations = self.require_attestations;
         cfg.require_signed_manifest = self.require_signed_manifest;
         cfg.require_gpg_signature = self.require_gpg_signature;
@@ -1482,8 +1486,13 @@ impl HubApp {
                         if let Some(published) = plan.and_then(|p| p.published_at) {
                             row(ui, "Published", &format_date(published), muted());
                         }
-                        if plan.is_some_and(|p| p.prerelease) {
-                            row(ui, "Channel", "Pre-release", warn());
+                        if let Some(plan) = plan {
+                            let channel = ReleaseVersion::parse(&plan.tag).channel();
+                            if channel == ReleaseChannel::Beta {
+                                row(ui, "Channel", "Beta", warn());
+                            } else if plan.prerelease {
+                                row(ui, "Channel", "Pre-release", warn());
+                            }
                         }
                         if status.pinned {
                             row(
@@ -1706,6 +1715,14 @@ impl HubApp {
                                 ui.checkbox(&mut self.settings.require_sums, "Require SHA256SUMS.txt");
                                 ui.checkbox(&mut self.settings.install_1024, "Install 1024 px icon");
                                 ui.checkbox(&mut self.settings.follow_omarchy_theme, "Follow Omarchy theme");
+                                ui.checkbox(&mut self.settings.include_beta_releases, "Beta channel");
+                                ui.label(
+                                    RichText::new(
+                                        "Also offer explicit -beta releases. RC, nightly and untagged builds are ignored.",
+                                    )
+                                    .small()
+                                    .color(muted()),
+                                );
                                 ui.horizontal(|ui| {
                                     ui.label("Check interval:");
                                     ui.add(egui::DragValue::new(&mut self.settings.check_interval).range(5..=1440).suffix(" min"));
@@ -1758,6 +1775,8 @@ impl HubApp {
                         )
                         .clicked()
                     {
+                        let channel_changed =
+                            self.settings.include_beta_releases != self.cfg.include_beta_releases;
                         self.settings.apply(&mut self.cfg);
                         match self.cfg.save(&self.paths) {
                             Ok(()) => {
@@ -1771,7 +1790,7 @@ impl HubApp {
                                 apply_visuals(ui.ctx());
                                 ui.ctx().request_repaint();
                                 self.toast("Settings saved.", true);
-                                self.spawn_check(ui.ctx(), false);
+                                self.spawn_check(ui.ctx(), channel_changed);
                             }
                             Err(error) => self.toast(format!("Saving failed: {error}"), false),
                         }

@@ -1,17 +1,23 @@
 # ArtCraft Hub
 
-A native installer and updater for the 16 Craft Apps supported by ArtCraft Hub –
-built for Arch Linux and [Omarchy](https://omarchy.org) under Wayland.
+[![Latest release](https://img.shields.io/github/v/release/joschariedl/artcraft-hub?label=release)](https://github.com/joschariedl/artcraft-hub/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Platform: Linux · Wayland](https://img.shields.io/badge/platform-Linux%20%C2%B7%20Wayland-2ea44f)](#requirements)
 
-ArtCraft Hub downloads the official `linux-x86_64.tar.gz` packages straight from the GitHub
-releases, verifies them against the release's `SHA256SUMS.txt` **and** VirusTotal, installs them
-without root into `~/.local`, and creates a menu entry with a high-resolution icon.
+A native installer, updater and Omarchy bar widget for the 16 **ArtCraft Craft Apps** on Arch Linux
+and [Omarchy](https://omarchy.org) under Wayland. Built in Rust with egui — no Electron, no web view.
+
+ArtCraft Hub downloads the official `linux-x86_64.tar.gz` packages straight from GitHub releases,
+verifies them against `SHA256SUMS.txt` **and** VirusTotal, installs them without root into
+`~/.local`, and adds desktop entries with high-resolution icons. Updates default to **stable**
+releases; an opt-in **Beta channel** allows explicit `-beta` builds (RC, nightly and untagged
+releases are never offered).
 
 It ships three parts:
 
-- **`artcraft-hub`** – a native GUI (Rust + egui/eframe, no Electron, no web view)
-- **`artcraftctl`** – a CLI for status, installation, updates and diagnostics
-- **`derfleischmann.artcraft`** – an Omarchy bar plugin with an update badge and popup
+- **`artcraft-hub`** – native GUI (Rust + egui/eframe)
+- **`artcraftctl`** – CLI for status, installation, updates and diagnostics
+- **`derfleischmann.artcraft`** – Omarchy bar plugin with an update badge and popup
 
 All user-facing text is in English.
 
@@ -211,9 +217,14 @@ version and the latest available version.
 - **Install** – downloads, verifies (SHA-256 + VirusTotal) and installs the current version.
 - **Update** – appears once a newer version is available; per app or all at once. An upward arrow
   on the right edge of the row marks an app with a pending update.
+- **Stable releases by default** – only plain stable semver releases are considered. Release
+  candidates (`-rc`), nightly builds, alpha/preview tags and untagged/non-semver releases are
+  ignored, even if a repository publishes a higher-numbered nightly. The **Beta channel** toggle
+  in Settings (`artcraftctl config --include-beta true`) additionally allows explicit `-beta`
+  releases (`-beta`, `-beta.1`, `-beta2`); RC/nightly/untagged releases are still never offered.
 - **Remove** – removes the program, symlinks, desktop file and icons of the app.
 - **Refresh** – forces a network query instead of the 30-minute cache.
-- **Settings** – VirusTotal key, GitHub token, check interval, icon options, language.
+- **Settings** – VirusTotal key, GitHub token, check interval, icon options, beta channel, language.
 - **Remembers its place** – the main window and the floating Log window reopen at the exact
   position and size you left them; the selected app and sidebar filter are restored too.
   On Hyprland (Omarchy) the hub **honors the workspace layout**: tiling and scrolling workspaces
@@ -257,6 +268,7 @@ artcraftctl rollback gridcraft   # roll back to the previous version
 artcraftctl completions bash     # print shell completions
 artcraftctl doctor               # check environment and keys
 artcraftctl config --show        # show current configuration
+artcraftctl config --include-beta true   # also offer explicit -beta releases (RC/nightly ignored)
 ```
 
 Useful flags: `--json` for machine-readable output (`list`, `status`, `check`, `doctor`),
@@ -341,6 +353,7 @@ in `~/.local/bin` points at the active one. Uninstalling removes all versions of
 | `parallel_checks` | `4` | Parallel release lookups during status checks |
 | `network_retries` | `3` | Network attempts including the first one |
 | `follow_omarchy_theme` | `true` | Follow the active Omarchy theme in the GUI |
+| `include_beta_releases` | `false` | Also offer explicit `-beta` releases; RC/nightly/untagged are never offered |
 | `verify_attestations` | `true` | Verify GitHub/Sigstore attestations when present |
 | `require_attestations` | `false` | Fail when a release has no attestation |
 | `verify_signed_manifest` | `true` | Verify a detached signature over `SHA256SUMS.txt` |
@@ -354,15 +367,20 @@ in `~/.local/bin` points at the active one. Uninstalling removes all versions of
 | `vt.max_polls` | `15` | Maximum number of status polls |
 | `vt.allow_unknown` | `false` | Allow unclear results (**not recommended**) |
 
-The key, the GitHub token and `allow_unknown` can be changed via `artcraftctl config`; everything
-else via editor or in the GUI.
+The key, the GitHub token, `allow_unknown` and `include_beta_releases` (`--include-beta true|false`)
+can be changed via `artcraftctl config`; everything else via editor or in the GUI.
 
 ---
 
 ## How it works
 
-**Release discovery.** Primarily via the GitHub API (the full release list, so pre-releases and
-release candidates are recognised as upgrades). As a fallback – for
+**Release discovery.** Primarily via the GitHub API (the full release list). Selection is
+channel-aware: by default only stable semver releases not flagged as pre-releases count; release
+candidates, nightly/alpha builds, non-semver/untagged tags and plain tags flagged `prerelease` are
+ignored. When `include_beta_releases` / the **Beta channel** setting is enabled, releases whose
+tag explicitly contains a `beta` pre-release identifier are also eligible. Cached release plans
+are scoped to the channel, so toggling beta never reuses stale results from the other channel.
+As a fallback – for
 example when the API quota is exhausted – the hub queries
 `https://api.storyteller.ai/v1/craft_apps/release_info` once for all apps. Downloads and
 `SHA256SUMS.txt` always come directly from GitHub.
@@ -435,9 +453,13 @@ suitable GL drivers try `LIBGL_ALWAYS_SOFTWARE=1 artcraft-hub`.
 ```bash
 cargo build --workspace              # debug
 cargo build --workspace --release    # release
-cargo test --workspace               # tests (44 in artcraft-core, 6 in artcraft-hub)
+cargo test --workspace               # tests (49 in artcraft-core, 6 in artcraft-hub)
 cargo clippy --workspace --all-targets
 ```
+
+Releases are automated: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml` and
+publishes a source-only GitHub release with generated notes. The Linux workflow intentionally
+builds nothing — no Linux binary is compiled or attached.
 
 Layout:
 
@@ -458,8 +480,9 @@ The core logic is free of UI dependencies and is shared by GUI and CLI through
 
 ## Version history
 
-- **v0.1.9** – Remember main and Log window positions/sizes; UI polish (counts, badges, richer app details, scrollable detail view, live theme reload, new shortcuts); equal-height Info/Security row with full-width release notes and a responsive masonry grid for the Settings cards.
-- **v0.1.8** – Recognize pre-release (RC) versions as latest.
+- **v0.1.10** – Stable-only updates by default with an opt-in **Beta channel** (explicit `-beta` releases only; RC, nightly, alpha and untagged builds are ignored); channel-scoped release cache; refreshed docs and repository metadata.
+- **v0.1.9** – Remember main and Log window positions/sizes; Hyprland honors the workspace layout (tiling/floating/scrolling); equal-height Info/Security boxes with full-width release notes; responsive 1–4 column masonry grid for Settings cards; symmetric 12 px gaps and padding; UI polish (counts, badges, richer app details, live theme reload, shortcuts).
+- **v0.1.8** – Recognize pre-release (RC) versions as latest (superseded by stable-only selection in v0.1.10).
 - **v0.1.7** – Add AniCraft (2D vector animation); 16 supported apps.
 - **v0.1.6** – Compact, scrollable settings view; open config folder works on Windows.
 - **v0.1.5** – GPG verification warns instead of failing when the signing key is missing.

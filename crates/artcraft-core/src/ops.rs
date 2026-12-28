@@ -135,24 +135,26 @@ pub fn check_all(
                 progress,
                 "Another ArtCraft operation is running; showing cached status.",
             );
-            return cached_statuses(paths);
+            return cached_statuses(paths, cfg);
         }
         Err(error) => {
             progress::message(progress, format!("Note: status lock unavailable ({error})."));
-            return cached_statuses(paths);
+            return cached_statuses(paths, cfg);
         }
     };
     check_all_inner(paths, cfg, force, progress)
 }
 
 /// Status from the last saved state, without any network or disk scan writes.
-fn cached_statuses(paths: &Paths) -> Vec<AppStatus> {
+fn cached_statuses(paths: &Paths, cfg: &Config) -> Vec<AppStatus> {
     let mut state = State::load(paths);
     state.reconcile(paths);
     catalog::SUITE
         .iter()
         .map(|app| {
-            let plan = state.cached_release(app.id).map(|cached| cached.plan.clone());
+            let plan = state
+                .cached_release_for(app.id, cfg.include_beta_releases)
+                .map(|cached| cached.plan.clone());
             status_for(app, state.installed.get(app.id), plan, None, &state)
         })
         .collect()
@@ -174,7 +176,9 @@ fn check_all_inner(
         .iter()
         .map(|app| Task {
             app: *app,
-            cached: state.cached_release(app.id).map(|cached| CachedInput {
+            cached: state
+                .cached_release_for(app.id, cfg.include_beta_releases)
+                .map(|cached| CachedInput {
                 plan: cached.plan.clone(),
                 etag: cached.etag.clone(),
                 last_modified: cached.last_modified.clone(),
@@ -189,11 +193,12 @@ fn check_all_inner(
     for result in results {
         if let Some(plan) = &result.plan {
             if result.from_network {
-                state.store_plan_with_validators(
+                state.store_plan_with_validators_for(
                     plan,
                     now,
                     result.etag.clone(),
                     result.last_modified.clone(),
+                    cfg.include_beta_releases,
                 );
             }
             if let Some(app) = catalog::by_id(&result.id) {
@@ -209,7 +214,9 @@ fn check_all_inner(
             let (plan, error) = match outcomes.remove(app.id) {
                 Some((plan, error)) => (plan, error),
                 None => (
-                    state.cached_release(app.id).map(|cached| cached.plan.clone()),
+                    state
+                        .cached_release_for(app.id, cfg.include_beta_releases)
+                        .map(|cached| cached.plan.clone()),
                     None,
                 ),
             };
@@ -399,7 +406,12 @@ fn install_locked(
 
     if version.is_none() && !force {
         if let Some(installed) = state.installed.get(app.id) {
-            if let Some(cached) = state.cached_plan(app.id, cfg.metadata_ttl_secs(), now_unix()) {
+            if let Some(cached) = state.cached_plan_for(
+                app.id,
+                cfg.metadata_ttl_secs(),
+                now_unix(),
+                cfg.include_beta_releases,
+            ) {
                 if installed.version == cached.version {
                     return Ok(InstallOutcome {
                         app_id: app.id.to_string(),
@@ -441,7 +453,13 @@ fn install_locked(
         state.pin(app.id, &plan.tag);
         state.unskip(app.id);
     } else if fetched {
-        state.store_plan_with_validators(&plan, now, etag, last_modified);
+        state.store_plan_with_validators_for(
+            &plan,
+            now,
+            etag,
+            last_modified,
+            cfg.include_beta_releases,
+        );
     }
     state.save(paths)?;
     Ok(outcome.0)
@@ -466,8 +484,13 @@ fn resolve_plan(
 
     let now = now_unix();
     if !force {
-        if let Some(plan) = state.cached_plan(app.id, cfg.metadata_ttl_secs(), now) {
-            let cached = state.cached_release(app.id);
+        if let Some(plan) = state.cached_plan_for(
+            app.id,
+            cfg.metadata_ttl_secs(),
+            now,
+            cfg.include_beta_releases,
+        ) {
+            let cached = state.cached_release_for(app.id, cfg.include_beta_releases);
             return Ok((
                 plan.clone(),
                 cached.and_then(|c| c.etag.clone()),
@@ -481,7 +504,7 @@ fn resolve_plan(
         progress,
         format!("Resolving latest version of {} …", app.name),
     );
-    let cached = state.cached_release(app.id);
+    let cached = state.cached_release_for(app.id, cfg.include_beta_releases);
     let outcome = github::resolve_conditional(
         app,
         cfg,
@@ -638,7 +661,13 @@ pub fn upgrade_all(paths: &Paths, cfg: &Config, progress: ProgressFn<'_>) -> Upg
             Ok((_, installed)) => {
                 state.installed.insert(app.id.to_string(), installed.clone());
                 state.record_history(app.id, &installed);
-                state.store_plan(&plan, now_unix());
+                state.store_plan_with_validators_for(
+                    &plan,
+                    now_unix(),
+                    None,
+                    None,
+                    cfg.include_beta_releases,
+                );
                 report.updated.push(status.id.clone());
             }
             Err(error) => report.failed.push(FailedApp {
@@ -960,7 +989,12 @@ pub fn vt_recheck(
     state.reconcile(paths);
     let now = now_unix();
     let plan = state
-        .cached_plan(app.id, cfg.metadata_ttl_secs(), now)
+        .cached_plan_for(
+            app.id,
+            cfg.metadata_ttl_secs(),
+            now,
+            cfg.include_beta_releases,
+        )
         .cloned()
         .or_else(|| github::resolve(app, cfg).ok())
         .ok_or_else(|| Error::Other(format!("No release plan for {}", app.name)))?;
