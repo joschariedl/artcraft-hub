@@ -110,8 +110,12 @@ the Windows build uses wgpu on Direct3D 12 with a low-latency swapchain.
 - `main.rs` – `HubApp` (eframe::App). Views: Apps, Settings. Panels: top, bottom, left sidebar, central.
   - `spawn_check`, `spawn_install`, `spawn_install_all`, `spawn_upgrade`, `spawn_vt_recheck`.
   - `icons` loaded from embedded PNGs (include_bytes!) via `embedded_icon()`.
-  - `icon()` renders via `painter().image()` into a fixed-size rect.
-  - `to_color_image()` thumbnails to 256×256.
+  - `icon()` renders via `painter().image()` into a fixed-size rect from a
+    `(app id, physical px size)` texture cache. `icon_color_image()` resamples the
+    embedded PNG on the CPU (premultiplied-alpha f32 + Lanczos3) to the exact
+    physical display size (`size * pixels_per_point`, 8–512 px) before upload:
+    egui-wgpu 0.37 has no mipmaps, so pre-scaling keeps edges smooth instead of
+    aliasing when the 256 px source is minified (notably on Direct3D 12).
   - `local_icon()` prefers icon cache, then hicolor sizes.
   - Footer shows version number (`v{CARGO_PKG_VERSION}`).
   - Filters (All/Updates/Installed/Not installed) as count chips with an empty-state message; search
@@ -157,8 +161,8 @@ the Windows build uses wgpu on Direct3D 12 with a low-latency swapchain.
     cannot release the modifier before the frame is processed.
   - Omarchy theme integration via `theme::Theme::load`.
   - `--version`/`--help` handled in main().
-  - Tests: 6 in the hub binary (`format_date`, `format_size`, masonry column count/packing, and the
-    two `window.rs` geometry sanitize/parse tests).
+  - Tests: 7 in the hub binary (`format_date`, `format_size`, masonry column count/packing,
+    icon resampling, and the two `window.rs` geometry sanitize/parse tests).
 - Dependencies: eframe (default_fonts, glow, wayland, x11, clipboard), egui, image (png, webp), serde, serde_json.
 - Renderer is selected in `main()` behind `cfg`: `Renderer::Glow` on Linux; on Windows `Renderer::Wgpu`,
   `WgpuConfiguration.wgpu_setup` backends restricted to `Backends::DX12` and
@@ -231,7 +235,7 @@ QML bar widget. Files: `manifest.json`, `BarWidget.qml`, `ArtcraftPanel.qml`, `R
 - Progress messages go through `progress::message()` / `Progress::Message`.
 - CLI prints progress to stderr.
 - Rust edition 2021, rust-version 1.85. Clippy clean (0 warnings).
-- Tests: 49 in artcraft-core + 6 in artcraft-hub. Run `cargo test --workspace`.
+- Tests: 49 in artcraft-core + 7 in artcraft-hub. Run `cargo test --workspace`.
 
 ## Build & install
 
@@ -319,11 +323,15 @@ v0.1.10 stable/beta release channels + release workflow · v0.2.0 (unreleased) W
   download size/published date/release link, scrollable detail pane, Log Copy/Clear, live theme
   reload, update count in the window title, Ctrl+L and Ctrl+, shortcuts, equal-height
   Info/Security boxes with full-width release notes, symmetric 12 px gaps + same padding
-  everywhere, and a responsive 1–4 column masonry grid for settings. 6 hub tests.
+  everywhere, and a responsive 1–4 column masonry grid for settings. 7 hub tests.
+- v0.2.0 (unreleased, not tagged/released): Windows hub switches to wgpu on Direct3D 12 with
+  `SurfaceConfig::LOW_LATENCY` (AutoVsync + `desired_maximum_frame_latency = 1`); Linux stays on
+  glow/OpenGL. Icon textures are CPU-resized per physical size with premultiplied Lanczos3
+  resampling (no mipmaps in egui-wgpu) + 1 icon test (7 hub tests).
 - v0.1.10: stable-only release selection (RC, nightly, alpha/preview, plain prerelease-flagged
   and non-semver/untagged tags are ignored) with an opt-in Beta channel toggle in Settings /
   config `include_beta_releases` that adds only explicit `-beta*` releases; `artcraftctl config
   --include-beta true|false`; channel-scoped + tag-validated release cache; GUI forces a refresh
-  when the toggle changes. 5 new core tests (49 core + 6 hub = 55 total). Added
+  when the toggle changes. 5 new core tests (49 core + 7 hub = 56 total). Added
   `.github/workflows/release.yml` (tag `v*` → source-only GitHub release with generated notes;
   no Linux build step or artifact).

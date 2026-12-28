@@ -1073,33 +1073,46 @@ impl HubApp {
     }
 
     fn icon(&self, ui: &mut egui::Ui, status: &AppStatus, size: f32) {
-        // Load from a process-global cache so textures survive any reset.
-        static ICON_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, egui::TextureHandle>>> =
-            std::sync::Mutex::new(None);
+        // Cache per (app, physical pixel size). egui-wgpu 0.37 has no mipmaps,
+        // so sampling a 256 px source texture down to e.g. 28–92 px aliases
+        // and can show jagged edges (especially on the Direct3D 12 backend).
+        // Pre-scaling on the CPU at the exact physical size keeps the GPU
+        // sample close to 1:1 with linear filtering.
+        static ICON_CACHE: std::sync::Mutex<
+            Option<HashMap<(String, u32), egui::TextureHandle>>,
+        > = std::sync::Mutex::new(None);
+        let ppp = ui.ctx().pixels_per_point().max(1.0);
+        let px = ((size * ppp).round() as u32).clamp(8, 512);
+
         let texture = {
             let mut cache = ICON_CACHE.lock().unwrap();
             if cache.is_none() {
-                *cache = Some(std::collections::HashMap::new());
+                *cache = Some(HashMap::new());
             }
             let cache = cache.as_mut().unwrap();
-            if !cache.contains_key(&status.id) {
+            let key = (status.id.clone(), px);
+            if !cache.contains_key(&key) {
                 // Prefer the embedded, padding-free icons (always available).
-                let img = if let Some(bytes) = embedded_icon(&status.id) {
-                    image::load_from_memory(bytes).ok().map(|img| to_color_image(&img))
+                let source = if let Some(bytes) = embedded_icon(&status.id) {
+                    image::load_from_memory(bytes).ok()
                 } else {
-                    let bundle = catalog::by_id(&status.id).map(|a| a.bundle_id()).unwrap_or_default();
-                    local_icon(&self.paths, &status.id, &bundle).and_then(|p| load_image(&p))
+                    let bundle = catalog::by_id(&status.id)
+                        .map(|a| a.bundle_id())
+                        .unwrap_or_default();
+                    local_icon(&self.paths, &status.id, &bundle)
+                        .and_then(|path| std::fs::read(path).ok())
+                        .and_then(|bytes| image::load_from_memory(&bytes).ok())
                 };
-                if let Some(image) = img {
-                    let tex = ui.ctx().load_texture(
-                        format!("icon-{}", status.id),
-                        image,
+                if let Some(image) = source {
+                    let texture = ui.ctx().load_texture(
+                        format!("icon-{}-{px}", status.id),
+                        icon_color_image(&image, px),
                         egui::TextureOptions::LINEAR,
                     );
-                    cache.insert(status.id.clone(), tex);
+                    cache.insert(key.clone(), texture);
                 }
             }
-            cache.get(&status.id).cloned()
+            cache.get(&key).cloned()
         };
         if let Some(texture) = texture {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
@@ -2650,16 +2663,50 @@ fn open_url(url: &str) {
     }
 }
 
-fn load_image(path: &PathBuf) -> Option<egui::ColorImage> {
-    let bytes = std::fs::read(path).ok()?;
-    let image = image::load_from_memory(&bytes).ok()?;
-    Some(to_color_image(&image))
-}
-
-fn to_color_image(image: &image::DynamicImage) -> egui::ColorImage {
-    let image = image.thumbnail(256, 256).to_rgba8();
-    let size = [image.width() as usize, image.height() as usize];
-    egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw())
+/// High-quality icon resampling for egui's texture pipeline.
+///
+/// Resamples in premultiplied-alpha float space with Lanczos3 so transparent
+/// edges don't pick up dark halos, then converts back to straight-alpha u8
+/// for `ColorImage`. Rendering the result at the target physical pixel size
+/// avoids the aliasing/jagged edges caused by GPU minification without mipmaps.
+fn icon_color_image(image: &image::DynamicImage, pixels: u32) -> egui::ColorImage {
+    let rgba = image.to_rgba32f();
+    let premult = image::ImageBuffer::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let p = rgba.get_pixel(x, y);
+        let a = p[3].clamp(0.0, 1.0);
+        image::Rgba([
+            p[0].clamp(0.0, 1.0) * a,
+            p[1].clamp(0.0, 1.0) * a,
+            p[2].clamp(0.0, 1.0) * a,
+            a,
+        ])
+    });
+    let resized = image::imageops::resize(
+        &premult,
+        pixels,
+        pixels,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let mut raw = Vec::with_capacity((pixels * pixels * 4) as usize);
+    for p in resized.pixels() {
+        let a = p[3].clamp(0.0, 1.0);
+        let (r, g, b) = if a > 0.0 {
+            (
+                p[0].clamp(0.0, 1.0) / a,
+                p[1].clamp(0.0, 1.0) / a,
+                p[2].clamp(0.0, 1.0) / a,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        raw.extend_from_slice(&[
+            (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (a * 255.0).round() as u8,
+        ]);
+    }
+    egui::ColorImage::from_rgba_unmultiplied([pixels as usize, pixels as usize], &raw)
 }
 
 /// Returns the icon bytes embedded in the binary (padding-free WebP, converted
@@ -2762,5 +2809,17 @@ mod tests {
         );
         assert_eq!(buckets[0], vec!['a', 'd']);
         assert_eq!(buckets[1], vec!['b', 'c']);
+    }
+
+    #[test]
+    fn icon_resampling_produces_requested_size() {
+        let source = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            64,
+            64,
+            image::Rgba([200, 40, 20, 255]),
+        ));
+        let icon = icon_color_image(&source, 23);
+        assert_eq!(icon.size, [23, 23]);
+        assert!(icon.pixels.iter().all(|p| p.a() == 255));
     }
 }

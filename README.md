@@ -453,7 +453,7 @@ on systems without suitable GL drivers try `LIBGL_ALWAYS_SOFTWARE=1 artcraft-hub
 ```bash
 cargo build --workspace              # debug
 cargo build --workspace --release    # release
-cargo test --workspace               # tests (49 in artcraft-core, 6 in artcraft-hub)
+cargo test --workspace               # tests (49 in artcraft-core, 7 in artcraft-hub)
 cargo clippy --workspace --all-targets
 ```
 
@@ -480,7 +480,7 @@ The core logic is free of UI dependencies and is shared by GUI and CLI through
 
 ## Version history
 
-- **v0.2.0 (unreleased)** – Renderer split: Windows renders with wgpu on Direct3D 12 using a low-latency swapchain; Linux keeps the glow/OpenGL backend.
+- **v0.2.0 (unreleased)** – Renderer split: Windows renders with wgpu on Direct3D 12 using a low-latency swapchain; Linux keeps the glow/OpenGL backend. App icons are pre-scaled per physical pixel size with high-quality premultiplied-alpha resampling so they stay smooth without GPU mipmaps.
 - **v0.1.10** – Stable-only updates by default with an opt-in **Beta channel** (explicit `-beta` releases only; RC, nightly, alpha and untagged builds are ignored); channel-scoped release cache; refreshed docs and repository metadata.
 - **v0.1.9** – Remember main and Log window positions/sizes; Hyprland honors the workspace layout (tiling/floating/scrolling); equal-height Info/Security boxes with full-width release notes; responsive 1–4 column masonry grid for Settings cards; symmetric 12 px gaps and padding; UI polish (counts, badges, richer app details, live theme reload, shortcuts).
 - **v0.1.8** – Recognize pre-release (RC) versions as latest (superseded by stable-only selection in v0.1.10).
