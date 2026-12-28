@@ -2140,6 +2140,18 @@ impl HubApp {
     }
 }
 
+impl HubApp {
+    fn save_geometry_on_exit(&mut self) {
+        // Take one last reading so a drag right before closing is not lost.
+        if self.hypr_active {
+            if let Some(state) = window::snapshot() {
+                self.apply_window_state(state);
+            }
+        }
+        self.geometry.save(&self.paths);
+    }
+}
+
 impl eframe::App for HubApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -2280,14 +2292,14 @@ impl eframe::App for HubApp {
         self.persist_geometry(&ctx);
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Take one last reading so a drag right before closing is not lost.
-        if self.hypr_active {
-            if let Some(state) = window::snapshot() {
-                self.apply_window_state(state);
-            }
-        }
-        self.geometry.save(&self.paths);
+        self.save_geometry_on_exit();
+    }
+
+    #[cfg(target_os = "windows")]
+    fn on_exit(&mut self) {
+        self.save_geometry_on_exit();
     }
 }
 
