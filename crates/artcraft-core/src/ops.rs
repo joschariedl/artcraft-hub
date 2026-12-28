@@ -20,7 +20,7 @@ use crate::github::{self, ReleasePlan};
 use crate::install;
 use crate::lock::OperationLock;
 use crate::paths::Paths;
-use crate::progress::{self, Progress, ProgressFn};
+use crate::progress::{self, CancelToken, Progress, ProgressFn};
 use crate::state::{self, State};
 use crate::time::now_unix;
 use crate::trust;
@@ -76,6 +76,8 @@ pub struct UpgradeReport {
     pub updated: Vec<String>,
     pub failed: Vec<FailedApp>,
     pub skipped: Vec<String>,
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -370,8 +372,21 @@ pub fn install(
     force: bool,
     progress: ProgressFn<'_>,
 ) -> Result<InstallOutcome> {
+    let cancel = CancelToken::new();
+    install_with_cancel(app_id, paths, cfg, force, &cancel, progress)
+}
+
+/// Installs or reinstalls one app with cooperative cancellation.
+pub fn install_with_cancel(
+    app_id: &str,
+    paths: &Paths,
+    cfg: &Config,
+    force: bool,
+    cancel: &CancelToken,
+    progress: ProgressFn<'_>,
+) -> Result<InstallOutcome> {
     let _lock = OperationLock::acquire(paths)?;
-    install_locked(app_id, paths, cfg, force, None, progress)
+    install_locked(app_id, paths, cfg, force, None, cancel, progress)
 }
 
 /// Installs one explicit tag and pins the app to it.
@@ -382,8 +397,21 @@ pub fn install_version(
     cfg: &Config,
     progress: ProgressFn<'_>,
 ) -> Result<InstallOutcome> {
+    let cancel = CancelToken::new();
+    install_version_with_cancel(app_id, tag, paths, cfg, &cancel, progress)
+}
+
+/// Installs one explicit tag and pins the app to it, with cancellation.
+pub fn install_version_with_cancel(
+    app_id: &str,
+    tag: &str,
+    paths: &Paths,
+    cfg: &Config,
+    cancel: &CancelToken,
+    progress: ProgressFn<'_>,
+) -> Result<InstallOutcome> {
     let _lock = OperationLock::acquire(paths)?;
-    install_locked(app_id, paths, cfg, true, Some(tag), progress)
+    install_locked(app_id, paths, cfg, true, Some(tag), cancel, progress)
 }
 
 fn install_locked(
@@ -392,8 +420,10 @@ fn install_locked(
     cfg: &Config,
     force: bool,
     version: Option<&str>,
+    cancel: &CancelToken,
     progress: ProgressFn<'_>,
 ) -> Result<InstallOutcome> {
+    cancel.check()?;
     let app = catalog::by_id(app_id)
         .ok_or_else(|| Error::Other(format!("Unknown app: {app_id}")))?;
 
@@ -425,9 +455,11 @@ fn install_locked(
         }
     }
 
+    cancel.check()?;
     let now = now_unix();
     let (plan, etag, last_modified, fetched) =
         resolve_plan(app, cfg, &state, force, version, progress)?;
+    cancel.check()?;
 
     if version.is_none() && !force {
         if let Some(installed) = state.installed.get(app.id) {
@@ -443,7 +475,7 @@ fn install_locked(
         }
     }
 
-    let outcome = install_with_plan_inner(app, &plan, paths, cfg, progress)?;
+    let outcome = install_with_plan_inner(app, &plan, paths, cfg, cancel, progress)?;
     state.installed.insert(app.id.to_string(), outcome.1.clone());
     state.record_history(app.id, &outcome.1);
 
@@ -522,8 +554,10 @@ fn install_with_plan_inner(
     plan: &ReleasePlan,
     paths: &Paths,
     cfg: &Config,
+    cancel: &CancelToken,
     progress: ProgressFn<'_>,
 ) -> Result<(InstallOutcome, state::InstalledApp)> {
+    cancel.check()?;
     progress::message(
         progress,
         format!("{} {} is being checked …", app.name, plan.version),
@@ -532,7 +566,8 @@ fn install_with_plan_inner(
     // 1. VirusTotal, before anything is downloaded.
     let mut vt = VtClient::new(paths, cfg)?;
     let report = |text: &str| progress(Progress::Message(text.to_string()));
-    let verdict = vt.check(&plan.sha256, &plan.asset_url, &report)?;
+    let verdict = vt.check_with_cancel(&plan.sha256, &plan.asset_url, &report, Some(cancel))?;
+    cancel.check()?;
     if verdict.verdict == Verdict::Blocked {
         return Err(Error::VirusTotalBlocked(verdict.detail.clone()));
     }
@@ -557,6 +592,7 @@ fn install_with_plan_inner(
     // 2. Signed checksum manifest, before spending bandwidth on the artifact.
     let trust_agent = crate::net::agent(Duration::from_secs(60));
     trust::verify_manifest_signature(&trust_agent, app, plan, cfg, progress)?;
+    cancel.check()?;
 
     // 3. Download into the cache, hashing while writing.
     paths.ensure()?;
@@ -577,21 +613,25 @@ fn install_with_plan_inner(
             ),
         );
         let agent = crate::net::agent(Duration::from_secs(600));
-        download::fetch_with_retries(
+        download::fetch_with_retries_cancel(
             &agent,
             &plan.asset_url,
             &archive,
             &plan.sha256,
             cfg.network_attempts(),
+            Some(cancel),
             &|event| progress(event),
         )?;
         downloaded = true;
         progress::message(progress, "SHA-256 matches SHA256SUMS.txt.");
     }
+    cancel.check()?;
 
     // 4. Artifact signature and provenance attestations.
     trust::verify_artifact_signature(&trust_agent, plan, &archive, cfg, progress)?;
+    cancel.check()?;
     trust::verify_attestations(app.repo, &archive, cfg, progress)?;
+    cancel.check()?;
 
     // 5. Extract transactionally and register.
     let installed = install::install_archive(app, plan, &archive, paths, cfg, progress)?;
@@ -613,6 +653,17 @@ fn install_with_plan_inner(
 
 /// Installs every available update, skipping failures.
 pub fn upgrade_all(paths: &Paths, cfg: &Config, progress: ProgressFn<'_>) -> UpgradeReport {
+    let cancel = CancelToken::new();
+    upgrade_all_with_cancel(paths, cfg, &cancel, progress)
+}
+
+/// Like [`upgrade_all`], but stops between apps when `cancel` is triggered.
+pub fn upgrade_all_with_cancel(
+    paths: &Paths,
+    cfg: &Config,
+    cancel: &CancelToken,
+    progress: ProgressFn<'_>,
+) -> UpgradeReport {
     let mut report = UpgradeReport::default();
     let _lock = match OperationLock::acquire(paths) {
         Ok(lock) => lock,
@@ -631,6 +682,10 @@ pub fn upgrade_all(paths: &Paths, cfg: &Config, progress: ProgressFn<'_>) -> Upg
     state.reconcile(paths);
 
     for status in statuses {
+        if cancel.is_cancelled() {
+            report.cancelled = true;
+            break;
+        }
         let Some(app) = catalog::by_id(&status.id) else {
             continue;
         };
@@ -657,7 +712,7 @@ pub fn upgrade_all(paths: &Paths, cfg: &Config, progress: ProgressFn<'_>) -> Upg
         let Some(plan) = status.plan else {
             continue;
         };
-        match install_with_plan_inner(app, &plan, paths, cfg, progress) {
+        match install_with_plan_inner(app, &plan, paths, cfg, cancel, progress) {
             Ok((_, installed)) => {
                 state.installed.insert(app.id.to_string(), installed.clone());
                 state.record_history(app.id, &installed);
@@ -669,6 +724,10 @@ pub fn upgrade_all(paths: &Paths, cfg: &Config, progress: ProgressFn<'_>) -> Upg
                     cfg.include_beta_releases,
                 );
                 report.updated.push(status.id.clone());
+            }
+            Err(Error::Cancelled) => {
+                report.cancelled = true;
+                break;
             }
             Err(error) => report.failed.push(FailedApp {
                 id: status.id.clone(),

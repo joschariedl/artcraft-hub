@@ -222,6 +222,10 @@ version and the latest available version.
   ignored, even if a repository publishes a higher-numbered nightly. The **Beta channel** toggle
   in Settings (`artcraftctl config --include-beta true`) additionally allows explicit `-beta`
   releases (`-beta`, `-beta.1`, `-beta2`); RC/nightly/untagged releases are still never offered.
+- **Cancel & retry** – a `Cancel` button stops a running download/install (partial downloads resume on retry). Failed apps get a `Retry` button and `Retry failed (N)`; batch install/update operations report per-app progress (`Updating PhotoCraft (2/5) …`).
+- **Scheduled checks & notifications** – while the hub is open it re-checks every `check_interval_minutes`; newly discovered updates raise an in-app toast plus a desktop notification (`notify-send` on Linux, a tray balloon on Windows).
+- **Versions & channels** – the app details list every version on disk with `Use & pin`, and Stable/Beta badges are shown in the app header, sidebar, update dialog and version list.
+- **Release notes & diagnostics** – release notes render as Markdown; the security card adds GitHub digest / SHA256SUMS details, cached VirusTotal result, artifact name/size and a `Copy diagnostics` button (no secrets).
 - **Remove** – removes the program, symlinks, desktop file and icons of the app.
 - **Refresh** – forces a network query instead of the 30-minute cache.
 - **Settings** – VirusTotal key, GitHub token, check interval, icon options, beta channel, language.
@@ -453,7 +457,7 @@ on systems without suitable GL drivers try `LIBGL_ALWAYS_SOFTWARE=1 artcraft-hub
 ```bash
 cargo build --workspace              # debug
 cargo build --workspace --release    # release
-cargo test --workspace               # tests (49 in artcraft-core, 7 in artcraft-hub)
+cargo test --workspace               # tests (51 in artcraft-core, 8 in artcraft-hub)
 cargo clippy --workspace --all-targets
 ```
 
@@ -480,7 +484,7 @@ The core logic is free of UI dependencies and is shared by GUI and CLI through
 
 ## Version history
 
-- **v0.2.0 (unreleased)** – Renderer split: Windows renders with wgpu on Direct3D 12 using a low-latency swapchain; Linux keeps the glow/OpenGL backend. App icons are pre-scaled per physical pixel size with high-quality premultiplied-alpha resampling so they stay smooth without GPU mipmaps.
+- **v0.2.0 (unreleased)** – Renderer split: Windows renders with wgpu on Direct3D 12 using a low-latency swapchain; Linux keeps the glow/OpenGL backend. App icons are pre-scaled per physical pixel size with high-quality premultiplied-alpha resampling so they stay smooth without GPU mipmaps. Cancel/retry with per-app batch progress, scheduled checks + desktop notifications, full on-disk version list with Use & pin and Stable/Beta badges, Markdown release notes, richer security/VirusTotal details and Copy diagnostics.
 - **v0.1.10** – Stable-only updates by default with an opt-in **Beta channel** (explicit `-beta` releases only; RC, nightly, alpha and untagged builds are ignored); channel-scoped release cache; refreshed docs and repository metadata.
 - **v0.1.9** – Remember main and Log window positions/sizes; Hyprland honors the workspace layout (tiling/floating/scrolling); equal-height Info/Security boxes with full-width release notes; responsive 1–4 column masonry grid for Settings cards; symmetric 12 px gaps and padding; UI polish (counts, badges, richer app details, live theme reload, shortcuts).
 - **v0.1.8** – Recognize pre-release (RC) versions as latest (superseded by stable-only selection in v0.1.10).

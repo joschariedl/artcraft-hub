@@ -25,6 +25,7 @@ use crate::error::{Error, Result};
 use crate::github::is_hex64;
 use crate::net;
 use crate::paths::Paths;
+use crate::progress::CancelToken;
 use crate::state::write_atomic;
 use crate::time::now_unix;
 
@@ -200,6 +201,21 @@ impl VtClient {
         download_url: &str,
         report: &dyn Fn(&str),
     ) -> Result<VtResult> {
+        self.check_with_cancel(sha256, download_url, report, None)
+    }
+
+    /// Like [`Self::check`], but aborts promptly (including during the poll
+    /// waits of a URL scan) when `cancel` is triggered.
+    pub fn check_with_cancel(
+        &mut self,
+        sha256: &str,
+        download_url: &str,
+        report: &dyn Fn(&str),
+        cancel: Option<&CancelToken>,
+    ) -> Result<VtResult> {
+        if let Some(token) = cancel {
+            token.check()?;
+        }
         if !is_hex64(sha256) {
             return Err(Error::VirusTotal(format!(
                 "invalid SHA-256 value: {sha256}"
@@ -231,12 +247,18 @@ impl VtClient {
         }
 
         // 1. A known file needs no URL scan.
+        if let Some(token) = cancel {
+            token.check()?;
+        }
         report("VirusTotal: checking known file analysis …");
         if let Some(result) = self.file_report(&sha256)? {
             return self.finish(result);
         }
 
         // 2. Unknown file: let VirusTotal fetch the GitHub URL.
+        if let Some(token) = cancel {
+            token.check()?;
+        }
         report("VirusTotal: file unknown, starting URL scan (may take a few minutes) …");
         let analysis_id = self.submit_url(download_url)?;
 
@@ -245,7 +267,12 @@ impl VtClient {
         let mut completed = false;
 
         for attempt in 0..self.cfg.max_polls {
-            sleep(Duration::from_secs(self.cfg.poll_seconds));
+            if let Some(token) = cancel {
+                token.sleep(Duration::from_secs(self.cfg.poll_seconds))?;
+                token.check()?;
+            } else {
+                sleep(Duration::from_secs(self.cfg.poll_seconds));
+            }
             report(&format!(
                 "VirusTotal: waiting for analysis ({}/{}) …",
                 attempt + 1,

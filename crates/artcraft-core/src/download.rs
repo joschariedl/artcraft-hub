@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{Error, Result};
 use crate::github::sha256_hex;
 use crate::net;
-use crate::progress::Progress;
+use crate::progress::{CancelToken, Progress};
 
 /// Refuse anything larger than this; the biggest Craft App tarball is < 150 MB.
 pub const MAX_ARTIFACT: u64 = 512 * 1024 * 1024;
@@ -42,13 +42,29 @@ pub fn fetch_with_retries(
     attempts: u32,
     progress: &dyn Fn(Progress),
 ) -> Result<()> {
+    fetch_with_retries_cancel(agent, url, dest, expected_sha256, attempts, None, progress)
+}
+
+/// Like [`fetch_with_retries`], but checks `cancel` while downloading and
+/// between retries. A cancelled download keeps its `.part` file so the next
+/// attempt resumes from the current offset.
+pub fn fetch_with_retries_cancel(
+    agent: &ureq::Agent,
+    url: &str,
+    dest: &Path,
+    expected_sha256: &str,
+    attempts: u32,
+    cancel: Option<&CancelToken>,
+    progress: &dyn Fn(Progress),
+) -> Result<()> {
     let attempts = attempts.max(1);
     let mut last_error: Option<Error> = None;
     let mut delay = Duration::from_millis(500);
 
     for attempt in 1..=attempts {
-        match fetch_once(agent, url, dest, expected_sha256, progress) {
+        match fetch_once(agent, url, dest, expected_sha256, cancel, progress) {
             Ok(()) => return Ok(()),
+            Err(error @ Error::Cancelled) => return Err(error),
             Err(error @ Error::HashMismatch { .. }) => {
                 // A wrong prefix must never be resumed; discard it and retry.
                 let _ = fs::remove_file(part_path(dest));
@@ -59,7 +75,11 @@ pub fn fetch_with_retries(
             }
         }
         if attempt < attempts {
-            sleep(delay);
+            if let Some(token) = cancel {
+                token.sleep(delay)?;
+            } else {
+                sleep(delay);
+            }
             delay = (delay * 2).min(Duration::from_secs(8));
         }
     }
@@ -72,8 +92,12 @@ fn fetch_once(
     url: &str,
     dest: &Path,
     expected_sha256: &str,
+    cancel: Option<&CancelToken>,
     progress: &dyn Fn(Progress),
 ) -> Result<()> {
+    if let Some(token) = cancel {
+        token.check()?;
+    }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -151,6 +175,9 @@ fn fetch_once(
 
     let result = (|| -> Result<()> {
         loop {
+            if let Some(token) = cancel {
+                token.check()?;
+            }
             let read = reader.read(&mut buf)?;
             if read == 0 {
                 break;

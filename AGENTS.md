@@ -72,14 +72,15 @@ Key modules:
 - `vt.rs` – `VtClient`, `VtResult`, `Verdict`, `Stats`, `VtCache`. URL-scan flow: file_report → submit_url →
   poll → url_report → hash comparison. `invalidate()`, `new()`, `check()`. Rate limiting (16s), 7-day cache.
   - `VtResult::permalink()` / `permalink_with()` link to `/gui/file/<sha256>` and `/gui/url/<base64url>`.
-- `download.rs` – `fetch()`, `fetch_with_retries()` (resumable via HTTP Range, prefix re-hashing),
-  `fetch_bytes()`, `has_checksum()`, `part_path()`.
+- `download.rs` – `fetch()`, `fetch_with_retries()`/`fetch_with_retries_cancel()` (resumable via HTTP
+  Range, prefix re-hashing, cooperative cancel keeps `.part`), `fetch_bytes()`, `has_checksum()`, `part_path()`.
 - `install.rs` – `extract_archive()`, `checked_relative()`, `install_archive()` (transactional),
   `activate_version()`, `activate_existing()`, `find_main_binary()`, `write_desktop_file()`,
   `build_desktop_file()`, `quote_exec()`, `copy_icons()`, `copy_extras()`, `install_highres_icon()`,
   `prune_old_versions()`, `uninstall()`.
   - TryExec is written **unquoted**. `copy_icons` copies only PNGs (SVGs size-gated <= 50 KB).
-- `ops.rs` – high-level ops shared by GUI and CLI: `check_all()`, `install()`, `install_version()`,
+- `ops.rs` – high-level ops shared by GUI and CLI (`install_with_cancel`, `install_version_with_cancel`,
+  `upgrade_all_with_cancel`; `Error::Cancelled`; `UpgradeReport.cancelled`): `check_all()`, `install()`, `install_version()`,
   `upgrade_all()`, `uninstall()`, `doctor()`, `vt_recheck()`, `open_app()`, `prune_download_cache()`,
   `version_label()`, `installed_dir()`, `pin()`, `unpin()`, `skip()`, `unskip()`, `rollback()`,
   `is_managed()`. Locking + parallel checks + trust checks integrated. Uses channel-aware cache
@@ -91,7 +92,8 @@ Key modules:
   `cached_release_for()`, `cached_plan_for()`, `store_plan_with_validators_for()`, pin/skip helpers.
 - `version.rs` – `ReleaseVersion` parsing/comparison and `ReleaseChannel` classification
   (`Stable`, `Beta` for explicit `beta`/`betaN`/`beta-N` identifiers, `Other` for everything else).
-- `progress.rs` – `Progress` enum (Message, Download).
+- `progress.rs` – `Progress` enum (Message, Download) and `CancelToken` (shared `Arc<AtomicBool>`,
+  `check()`, cancellable `sleep()`); 2 tests.
 - `net.rs` – `ureq` wrapper: `agent()`, `get()`, `get_retry()` (backoff + Retry-After), `post_form()`,
   `is_retryable_status()`. `http_status_as_error(false)`.
 - `error.rs` – `Error` enum (thiserror). All messages in English.
@@ -161,8 +163,17 @@ the Windows build uses wgpu on Direct3D 12 with a low-latency swapchain.
     cannot release the modifier before the frame is processed.
   - Omarchy theme integration via `theme::Theme::load`.
   - `--version`/`--help` handled in main().
-  - Tests: 7 in the hub binary (`format_date`, `format_size`, masonry column count/packing,
-    icon resampling, and the two `window.rs` geometry sanitize/parse tests).
+  - v0.2.0 additions: `CancelToken` (`cancel`) with a header Cancel button (`Busy::can_cancel`);
+    `spawn_batch` reports `Msg::Batch` per-app progress and collects retryable IDs (`retry_ids` +
+    Retry / Retry failed); scheduled checks via `next_check_at`/`check_interval` and repaint timer;
+    new updates trigger `send_desktop_notification` (`notify-send` on Linux, hidden PowerShell tray
+    balloon on Windows); Info card lists on-disk versions with Use & pin and Stable/Beta badges;
+    release notes use `markdown_notes_ui`/`markdown_job`; security card shows GitHub digest,
+    SHA256SUMS digest, artifact, cached VirusTotal result and `Copy diagnostics`
+    (`diagnostic_report`, no secrets); `show_startup_error` opens a native MessageBox on Windows
+    startup failure (missing Direct3D 12 adapter etc.).
+  - Tests: 8 in the hub binary (`format_date`, `format_size`, masonry column count/packing,
+    icon resampling, Markdown helpers, and the two `window.rs` geometry sanitize/parse tests).
 - Dependencies: eframe (default_fonts, glow, wayland, x11, clipboard), egui, image (png, webp), serde, serde_json.
 - Renderer is selected in `main()` behind `cfg`: `Renderer::Glow` on Linux; on Windows `Renderer::Wgpu`,
   `WgpuConfiguration.wgpu_setup` backends restricted to `Backends::DX12` and
@@ -235,7 +246,7 @@ QML bar widget. Files: `manifest.json`, `BarWidget.qml`, `ArtcraftPanel.qml`, `R
 - Progress messages go through `progress::message()` / `Progress::Message`.
 - CLI prints progress to stderr.
 - Rust edition 2021, rust-version 1.85. Clippy clean (0 warnings).
-- Tests: 49 in artcraft-core + 7 in artcraft-hub. Run `cargo test --workspace`.
+- Tests: 51 in artcraft-core + 8 in artcraft-hub. Run `cargo test --workspace`.
 
 ## Build & install
 
@@ -323,15 +334,19 @@ v0.1.10 stable/beta release channels + release workflow · v0.2.0 (unreleased) W
   download size/published date/release link, scrollable detail pane, Log Copy/Clear, live theme
   reload, update count in the window title, Ctrl+L and Ctrl+, shortcuts, equal-height
   Info/Security boxes with full-width release notes, symmetric 12 px gaps + same padding
-  everywhere, and a responsive 1–4 column masonry grid for settings. 7 hub tests.
+  everywhere, and a responsive 1–4 column masonry grid for settings. 8 hub tests.
 - v0.2.0 (unreleased, not tagged/released): Windows hub switches to wgpu on Direct3D 12 with
   `SurfaceConfig::LOW_LATENCY` (AutoVsync + `desired_maximum_frame_latency = 1`); Linux stays on
   glow/OpenGL. Icon textures are CPU-resized per physical size with premultiplied Lanczos3
-  resampling (no mipmaps in egui-wgpu) + 1 icon test (7 hub tests).
+  resampling (no mipmaps in egui-wgpu). Added cooperative cancellation (`CancelToken`,
+  downloads/VT polling), batch per-app progress + Retry/Retry failed, scheduled checks +
+  desktop notifications, on-disk version history with Use & pin and Stable/Beta badges,
+  Markdown release notes, richer security/VirusTotal details, Copy diagnostics, DX12 startup
+  error dialog, and cleanup of Windows compiler warnings. 51 core + 8 hub = 59 tests.
 - v0.1.10: stable-only release selection (RC, nightly, alpha/preview, plain prerelease-flagged
   and non-semver/untagged tags are ignored) with an opt-in Beta channel toggle in Settings /
   config `include_beta_releases` that adds only explicit `-beta*` releases; `artcraftctl config
   --include-beta true|false`; channel-scoped + tag-validated release cache; GUI forces a refresh
-  when the toggle changes. 5 new core tests (49 core + 7 hub = 56 total). Added
+  when the toggle changes. 5 new core tests (51 core + 8 hub = 59 total). Added
   `.github/workflows/release.yml` (tag `v*` → source-only GitHub release with generated notes;
   no Linux build step or artifact).
