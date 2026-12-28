@@ -104,7 +104,8 @@ Key modules:
 
 ### artcraft-hub (`crates/artcraft-hub`)
 
-Native GUI. eframe 0.37 + egui 0.37, glow backend, Wayland + X11 + clipboard.
+Native GUI. eframe 0.37 + egui 0.37. Linux uses the glow/OpenGL backend (Wayland + X11 + clipboard);
+the Windows build uses wgpu on Direct3D 12 with a low-latency swapchain.
 
 - `main.rs` – `HubApp` (eframe::App). Views: Apps, Settings. Panels: top, bottom, left sidebar, central.
   - `spawn_check`, `spawn_install`, `spawn_install_all`, `spawn_upgrade`, `spawn_vt_recheck`.
@@ -159,6 +160,11 @@ Native GUI. eframe 0.37 + egui 0.37, glow backend, Wayland + X11 + clipboard.
   - Tests: 6 in the hub binary (`format_date`, `format_size`, masonry column count/packing, and the
     two `window.rs` geometry sanitize/parse tests).
 - Dependencies: eframe (default_fonts, glow, wayland, x11, clipboard), egui, image (png, webp), serde, serde_json.
+- Renderer is selected in `main()` behind `cfg`: `Renderer::Glow` on Linux; on Windows `Renderer::Wgpu`,
+  `WgpuConfiguration.wgpu_setup` backends restricted to `Backends::DX12` and
+  `SurfaceConfig::LOW_LATENCY` (AutoVsync + `desired_maximum_frame_latency = 1`, which on the DX12
+  flip-model waitable-object swapchain sets `SetMaximumFrameLatency(1)`). The Windows crate enables
+  `eframe` `wgpu_no_default_features` plus direct `wgpu` features `dx12`/`wgsl` only.
 
 ### artcraftctl (`crates/artcraftctl`)
 
@@ -278,7 +284,7 @@ workflow intentionally runs no build/test step — no Linux artifact or compilat
 Version history: v0.1.0 initial · v0.1.1 plugin fix · v0.1.2 GUI glyph fix · v0.1.3 TextureCraft ·
 v0.1.4 MaterialCraft · v0.1.5 GPG key handling · v0.1.6 compact settings · v0.1.7 AniCraft ·
 v0.1.8 recognize RC releases · v0.1.9 remembered window geometry + UI polish ·
-v0.1.10 stable/beta release channels + release workflow.
+v0.1.10 stable/beta release channels + release workflow · v0.2.0 (unreleased) Windows wgpu/DX12 renderer.
 
 - Initial workspace: artcraft-core, artcraft-hub (GUI), artcraftctl (CLI).
 - Bugfix: `icon_paths()` now includes all apps' icons (was only pdfcraft).

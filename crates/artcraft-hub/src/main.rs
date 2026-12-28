@@ -170,10 +170,29 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_maximized(true);
     }
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
+    #[cfg(target_os = "windows")]
+    {
+        // Windows: wgpu on Direct3D 12 with a low-latency swapchain. The DX12
+        // swapchain is a flip-model waitable-object swapchain; `LOW_LATENCY`
+        // asks for AutoVsync plus desired_maximum_frame_latency = 1, so wgpu
+        // calls SetMaximumFrameLatency(1) on it.
+        options.renderer = eframe::Renderer::Wgpu;
+        let mut wgpu = eframe::WgpuConfiguration::default();
+        wgpu.surface = eframe::SurfaceConfig::LOW_LATENCY;
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(ref mut setup) = wgpu.wgpu_setup {
+            setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+        }
+        options.wgpu_options = wgpu;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Linux keeps the glow/OpenGL backend.
+        options.renderer = eframe::Renderer::Glow;
+    }
     eframe::run_native(
         "artcraft-hub",
         options,

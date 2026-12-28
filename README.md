@@ -443,8 +443,8 @@ load. Restart the shell with `omarchy-restart-shell` and check
 `journalctl --user -n 100 | grep -i artcraft` for `Syntax error` or `ReferenceError`.
 
 **GUI does not start under Wayland.**
-Check `WAYLAND_DISPLAY` (`echo $WAYLAND_DISPLAY`). The GUI uses eframe/glow; on systems without
-suitable GL drivers try `LIBGL_ALWAYS_SOFTWARE=1 artcraft-hub`.
+Check `WAYLAND_DISPLAY` (`echo $WAYLAND_DISPLAY`). On Linux the GUI uses eframe/glow (OpenGL);
+on systems without suitable GL drivers try `LIBGL_ALWAYS_SOFTWARE=1 artcraft-hub`.
 
 ---
 
@@ -480,6 +480,7 @@ The core logic is free of UI dependencies and is shared by GUI and CLI through
 
 ## Version history
 
+- **v0.2.0 (unreleased)** – Renderer split: Windows renders with wgpu on Direct3D 12 using a low-latency swapchain; Linux keeps the glow/OpenGL backend.
 - **v0.1.10** – Stable-only updates by default with an opt-in **Beta channel** (explicit `-beta` releases only; RC, nightly, alpha and untagged builds are ignored); channel-scoped release cache; refreshed docs and repository metadata.
 - **v0.1.9** – Remember main and Log window positions/sizes; Hyprland honors the workspace layout (tiling/floating/scrolling); equal-height Info/Security boxes with full-width release notes; responsive 1–4 column masonry grid for Settings cards; symmetric 12 px gaps and padding; UI polish (counts, badges, richer app details, live theme reload, shortcuts).
 - **v0.1.8** – Recognize pre-release (RC) versions as latest (superseded by stable-only selection in v0.1.10).
