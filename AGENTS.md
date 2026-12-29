@@ -298,11 +298,11 @@ Uninstall (Linux): `./scripts/uninstall.sh [--apps] [--purge]`.
 ## Recent changes (summary)
 
 Version history: v0.1.0 initial · v0.1.10 stable/beta channels + release workflow ·
-v0.2.0 (unreleased) Windows wgpu/DX12 renderer + monorepo merge.
+v0.2.0 Windows wgpu/DX12 renderer + monorepo merge.
 
 - Initial workspace: artcraft-core, artcraft-hub (GUI), artcraftctl (CLI); Linux/Windows merged
   into this single repository (Windows repo deleted).
-- **v0.2.0 (unreleased):** Windows renderer → wgpu on Direct3D 12 with low-latency swapchain
+- **v0.2.0:** Windows renderer → wgpu on Direct3D 12 with low-latency swapchain
   (`SurfaceConfig::LOW_LATENCY`, DX12-only); Linux stays glow/OpenGL. Icon textures CPU-resized
   per physical size with premultiplied Lanczos3. Cooperative cancellation (`CancelToken`,
   downloads/VT polling), header Cancel, Retry/Retry failed + per-app batch progress,
