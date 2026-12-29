@@ -20,6 +20,7 @@ use egui::{
 };
 
 use artcraft_core::catalog::{self};
+use artcraft_core::github::ReleasePlan;
 use artcraft_core::config::Config;
 use artcraft_core::ops::{self, AppStatus};
 use artcraft_core::paths::Paths;
@@ -444,7 +445,8 @@ fn apply_visuals(ctx: &egui::Context) {
 
 fn main() -> eframe::Result<()> {
     let mut args = std::env::args().skip(1);
-    if let Some(arg) = args.next() {
+    let mut screenshot_path: Option<PathBuf> = None;
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "-V" | "--version" => {
                 println!("artcraft-hub {}", env!("CARGO_PKG_VERSION"));
@@ -452,10 +454,17 @@ fn main() -> eframe::Result<()> {
             }
             "-h" | "--help" => {
                 println!(
-                    "ArtCraft Hub {}\n\nUsage: artcraft-hub\n\nTakes no arguments; all actions happen in the UI.\n\n  -h, --help     This help\n  -V, --version  Print version",
+                    "ArtCraft Hub {}\n\nUsage: artcraft-hub [--screenshot <PATH>]\n\nInstalls and updates the ArtCraft Craft Apps from a native UI.\n\n  -h, --help              This help\n  -V, --version           Print version\n      --screenshot <PATH> Write a deterministic demo UI screenshot to PATH and exit (docs/CI)",
                     env!("CARGO_PKG_VERSION")
                 );
                 return Ok(());
+            }
+            "--screenshot" => {
+                let Some(path) = args.next() else {
+                    eprintln!("--screenshot requires a destination path");
+                    std::process::exit(2);
+                };
+                screenshot_path = Some(PathBuf::from(path));
             }
             _ => {
                 std::process::exit(2);
@@ -463,20 +472,29 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    let screenshot_mode = screenshot_path.is_some();
     let paths = Paths::from_env();
-    let geometry = window::Geometry::load(&paths);
+    let geometry = if screenshot_mode {
+        window::Geometry::default()
+    } else {
+        window::Geometry::load(&paths)
+    };
     let main_rect = geometry.main_rect();
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ArtCraft Hub")
-        .with_inner_size(main_rect.size())
+        .with_inner_size(if screenshot_mode {
+            [1680.0, 1230.0]
+        } else {
+            main_rect.size()
+        })
         .with_min_inner_size([window::MIN_WIDTH, window::MIN_HEIGHT])
         .with_app_id("artcraft-hub");
-    if geometry.main.is_some() {
+    if geometry.main.is_some() && !screenshot_mode {
         viewport = viewport.with_position(main_rect.position());
     }
     // Hyprland restores the maximized state itself after floating the window.
-    if geometry.main_maximized && !window::hyprland_active() {
+    if !screenshot_mode && geometry.main_maximized && !window::hyprland_active() {
         viewport = viewport.with_maximized(true);
     }
 
@@ -506,7 +524,7 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         "artcraft-hub",
         options,
-        Box::new(move |cc| Ok(Box::new(HubApp::new(cc, paths, geometry)))),
+        Box::new(move |cc| Ok(Box::new(HubApp::new(cc, paths, geometry, screenshot_path)))),
     );
     if let Err(error) = &result {
         #[allow(unused_mut)]
@@ -751,41 +769,88 @@ struct HubApp {
     next_check_at: Instant,
     update_ids_seen: HashSet<String>,
     statuses_seen: bool,
+    screenshot_path: Option<PathBuf>,
+    screenshot_requested: bool,
 }
 
 impl HubApp {
-    fn new(cc: &eframe::CreationContext<'_>, paths: Paths, geometry: window::Geometry) -> Self {
-        let _ = paths.ensure();
-        let cfg = Config::load(&paths).unwrap_or_default();
-        let theme = if cfg.follow_omarchy_theme {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        paths: Paths,
+        geometry: window::Geometry,
+        screenshot_path: Option<PathBuf>,
+    ) -> Self {
+        let screenshot = screenshot_path.is_some();
+        if !screenshot {
+            let _ = paths.ensure();
+        }
+        let cfg = if screenshot {
+            Config {
+                virustotal_api_key: "screenshot-demo".to_string(),
+                follow_omarchy_theme: false,
+                ..Config::default()
+            }
+        } else {
+            Config::load(&paths).unwrap_or_default()
+        };
+        let theme = if screenshot {
+            // Deterministic default dark frosted-glass look for docs and CI.
+            Theme::default()
+        } else if cfg.follow_omarchy_theme {
             Theme::load(&paths)
         } else {
             Theme::default()
         };
         set_palette(&theme);
         apply_visuals(&cc.egui_ctx);
+        if screenshot {
+            cc.egui_ctx.set_zoom_factor(1.5);
+        }
         let (tx, rx) = channel();
         let window_focused = Arc::new(AtomicBool::new(true));
-        let hypr_rx = window::spawn_monitor(
-            &geometry,
-            &cc.egui_ctx,
-            Arc::clone(&window_focused),
-        );
-        let filter = Filter::from_key(geometry.filter.as_deref());
+        let hypr_rx = if screenshot {
+            None
+        } else {
+            window::spawn_monitor(
+                &geometry,
+                &cc.egui_ctx,
+                Arc::clone(&window_focused),
+            )
+        };
+        let filter = if screenshot {
+            Filter::All
+        } else {
+            Filter::from_key(geometry.filter.as_deref())
+        };
         let next_check_at = Instant::now() + check_interval(&cfg);
+        let statuses = if screenshot {
+            demo_statuses()
+        } else {
+            Vec::new()
+        };
+        let vt_cache = if screenshot {
+            demo_vt_cache()
+        } else {
+            VtCache::load(&paths)
+        };
+        let selected = if screenshot {
+            Some("photocraft".to_string())
+        } else {
+            geometry.selected_app.clone()
+        };
 
         Self {
             settings: SettingsDraft::from_config(&cfg),
-            vt_cache: VtCache::load(&paths),
+            vt_cache,
             paths,
             cfg,
-            statuses: Vec::new(),
-            selected: geometry.selected_app.clone(),
+            statuses,
+            selected,
             view: View::Apps,
             busy: None,
             tx,
             rx,
-            icons_started: false,
+            icons_started: screenshot,
             log: Vec::new(),
             download: None,
             search: String::new(),
@@ -813,6 +878,8 @@ impl HubApp {
             next_check_at,
             update_ids_seen: HashSet::new(),
             statuses_seen: false,
+            screenshot_path,
+            screenshot_requested: false,
         }
     }
 
@@ -2970,6 +3037,9 @@ impl HubApp {
 
 impl HubApp {
     fn save_geometry_on_exit(&mut self) {
+        if self.screenshot_path.is_some() {
+            return;
+        }
         // Take one last reading so a drag right before closing is not lost.
         if self.hypr_active {
             if let Some(state) = window::snapshot() {
@@ -2999,22 +3069,24 @@ impl eframe::App for HubApp {
             self.apply_window_state(state);
         }
 
-        if !self.icons_started {
-            self.icons_started = true;
-            self.spawn_check(&ctx, false);
-        }
+        if self.screenshot_path.is_none() {
+            if !self.icons_started {
+                self.icons_started = true;
+                self.spawn_check(&ctx, false);
+            }
 
-        // Scheduled periodic release check while the hub is open.
-        if self.busy.is_none() {
-            let now = Instant::now();
-            if now >= self.next_check_at {
-                self.spawn_check(&ctx, true);
-            } else {
-                ctx.request_repaint_after(
-                    self.next_check_at
-                        .saturating_duration_since(now)
-                        .min(Duration::from_secs(60)),
-                );
+            // Scheduled periodic release check while the hub is open.
+            if self.busy.is_none() {
+                let now = Instant::now();
+                if now >= self.next_check_at {
+                    self.spawn_check(&ctx, true);
+                } else {
+                    ctx.request_repaint_after(
+                        self.next_check_at
+                            .saturating_duration_since(now)
+                            .min(Duration::from_secs(60)),
+                    );
+                }
             }
         }
 
@@ -3127,6 +3199,41 @@ impl eframe::App for HubApp {
         self.log_window(&ctx);
         self.toast_layer(&ctx);
 
+        if let Some(path) = self.screenshot_path.clone() {
+            if !self.screenshot_requested {
+                // Let the window map/settle and the layout stabilise first.
+                if self.opened_at.elapsed() < Duration::from_millis(700) {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                    return;
+                }
+                self.screenshot_requested = true;
+                ctx.request_screenshot(move |image| {
+                        let mut rgba = Vec::with_capacity(image.size[0] * image.size[1] * 4);
+                        for pixel in &image.pixels {
+                            let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+                            rgba.extend_from_slice(&[r, g, b, a]);
+                        }
+                        match image::save_buffer(
+                            &path,
+                            &rgba,
+                            image.size[0] as u32,
+                            image.size[1] as u32,
+                            image::ColorType::Rgba8,
+                        ) {
+                            Ok(()) => {
+                                eprintln!("Wrote screenshot to {}", path.display());
+                                std::process::exit(0);
+                            }
+                            Err(error) => {
+                                eprintln!("Failed to write screenshot: {error}");
+                                std::process::exit(1);
+                            }
+                        }
+                    });
+            }
+            return;
+        }
+
         // Wait briefly before recording geometry: the OS/compositor may
         // report transient sizes while initial placement, the maximized state
         // or DPI scaling settles. Saving those would replay as odd resizing
@@ -3151,6 +3258,114 @@ impl eframe::App for HubApp {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Deterministic demo data used by `--screenshot` so README screenshots are
+/// reproducible without network access or local installation state.
+fn demo_statuses() -> Vec<AppStatus> {
+    const PHOTO_SHA: &str =
+        "b4fe2594df1481a3c2d4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c";
+    const SUMS_SHA: &str =
+        "9e3f1a2b4c5d6e7f80112233445566778899aabbccddeeff0011223344556677";
+    const NOTES: &str = r#"## What's Changed
+
+- Smaller app icon tiles and smoother scaling on high-DPI displays.
+- Faster background release checks with fewer GitHub API calls.
+- SHA-256 checksum and VirusTotal verification remain mandatory.
+
+[Full Changelog](https://github.com/storytold/photocraft/compare/v0.24.5...v0.24.6)
+"#;
+    let versions: [(&str, &str); 16] = [
+        ("photocraft", "0.24.6"),
+        ("vectorcraft", "0.12.2"),
+        ("filmcraft", "0.9.1"),
+        ("lightcraft", "0.7.4"),
+        ("pdfcraft", "0.6.0"),
+        ("effectcraft", "0.11.0"),
+        ("anicraft", "0.8.3"),
+        ("designcraft", "0.7.2"),
+        ("figcraft", "0.5.0"),
+        ("texturecraft", "0.4.1"),
+        ("materialcraft", "0.3.2"),
+        ("wordcraft", "0.6.4"),
+        ("soundcraft", "0.5.1"),
+        ("deckcraft", "0.4.0"),
+        ("cadcraft", "0.3.1"),
+        ("gridcraft", "0.8.0"),
+    ];
+    catalog::SUITE
+        .iter()
+        .map(|app| {
+            let version = versions
+                .iter()
+                .find(|(id, _)| *id == app.id)
+                .map(|(_, v)| *v)
+                .unwrap_or("1.0.0");
+            let photo = app.id == "photocraft";
+            let plan = photo.then(|| ReleasePlan {
+                app_id: app.id.to_string(),
+                tag: "v0.24.6".to_string(),
+                version: "0.24.6".to_string(),
+                asset_name: "photocraft-0.24.6-linux-x86_64.tar.gz".to_string(),
+                asset_url: "https://github.com/storytold/photocraft/releases/download/v0.24.6/photocraft-0.24.6-linux-x86_64.tar.gz".to_string(),
+                asset_size: 208_247_193,
+                sha256: PHOTO_SHA.to_string(),
+                sums_sha256: Some(SUMS_SHA.to_string()),
+                api_sha256: Some(PHOTO_SHA.to_string()),
+                release_url: "https://github.com/storytold/photocraft/releases/tag/v0.24.6".to_string(),
+                published_at: Some(1_796_860_800),
+                notes: NOTES.to_string(),
+                prerelease: false,
+            });
+            AppStatus {
+                id: app.id.to_string(),
+                name: app.name.to_string(),
+                tagline: app.tagline.to_string(),
+                color: app.color,
+                installed_version: Some(version.to_string()),
+                latest_version: Some(version.to_string()),
+                latest_tag: Some(format!("v{version}")),
+                latest_sha256: photo.then(|| PHOTO_SHA.to_string()),
+                update_available: false,
+                not_installed: false,
+                pinned: false,
+                pinned_tag: None,
+                skipped: false,
+                rollback_version: photo.then(|| "0.24.3".to_string()),
+                versions: if photo {
+                    vec!["0.24.6".to_string(), "0.24.3".to_string()]
+                } else {
+                    vec![version.to_string()]
+                },
+                error: None,
+                plan,
+            }
+        })
+        .collect()
+}
+
+fn demo_vt_cache() -> VtCache {
+    let mut cache = VtCache::default();
+    let sha = "b4fe2594df1481a3c2d4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c";
+    cache.entries.insert(
+        sha.to_string(),
+        vt::VtResult {
+            sha256: sha.to_string(),
+            verdict: vt::Verdict::Clean,
+            stats: vt::Stats {
+                malicious: 0,
+                suspicious: 0,
+                harmless: 56,
+                undetected: 16,
+                timeout: 0,
+            },
+            checked_at: 1_796_981_400,
+            source: "file-report".to_string(),
+            detail: "0 of 72 engines detected this file".to_string(),
+            url: None,
+        },
+    );
+    cache
+}
 
 fn check_interval(cfg: &Config) -> Duration {
     Duration::from_secs(cfg.check_interval_minutes.clamp(1, 24 * 60) * 60)
@@ -3992,6 +4207,24 @@ mod tests {
         let icon = icon_color_image(&source, 23);
         assert_eq!(icon.size, [23, 23]);
         assert!(icon.pixels.iter().all(|p| p.a() == 255));
+    }
+
+    #[test]
+    fn demo_statuses_are_consistent_for_screenshots() {
+        let statuses = demo_statuses();
+        assert_eq!(statuses.len(), 16);
+        assert!(statuses.iter().all(|s| s.installed_version.is_some()));
+        let photo = statuses.iter().find(|s| s.id == "photocraft").unwrap();
+        assert_eq!(photo.installed_version.as_deref(), Some("0.24.6"));
+        assert_eq!(
+            photo.versions,
+            vec!["0.24.6".to_string(), "0.24.3".to_string()]
+        );
+        let plan = photo.plan.as_ref().unwrap();
+        assert_eq!(plan.sha256.len(), 64);
+        assert!(plan.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(plan.api_sha256.as_deref(), Some(plan.sha256.as_str()));
+        assert_eq!(demo_vt_cache().entries.len(), 1);
     }
 
     #[test]
