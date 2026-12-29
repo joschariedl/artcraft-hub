@@ -496,15 +496,15 @@ cargo build -p artcraft-hub --release --locked         # Windows hub only
 ```
 
 **Branching and release model:** `main` is the protected stable branch; `dev` is where development
-happens (pushing to `dev` runs no CI); `stable` is an unprotected staging branch. When the next
+happens (pushing to `dev` runs no CI); `release` is an unprotected staging branch. When the next
 version is ready, bump `Cargo.toml` on `dev` and manually run **Release** (`.github/workflows/release.yml`)
-from `dev` with a confirm value and a descriptive title. CI validates `main` and `stable` are
+from `dev` with a confirm value and a descriptive title. CI validates `main` and `release` are
 ancestors of `dev`, runs Linux + Windows tests, builds `artcraft-hub.exe` →
 `artcraft-hub-windows-vX.Y.Z.zip` and `artcraft-hub` + `artcraftctl` →
-`artcraft-hub-linux-vX.Y.Z.tar.gz`, fast-forwards `stable` to the tested commit, and creates a
+`artcraft-hub-linux-vX.Y.Z.tar.gz`, fast-forwards `release` to the tested commit, and creates a
 **draft** GitHub release with the descriptive title `vX.Y.Z – <your title>`, generated notes and
-both binaries. Review and merge `stable` into `main` via a protected PR, then publish the draft
-release and fast-forward `dev` and `stable` to the new `main` before the next dev cycle. Nothing
+both binaries. Review and merge `release` into `main` via a protected PR, then publish the draft
+release and fast-forward `dev` and `release` to the new `main` before the next dev cycle. Nothing
 is built on ordinary pushes.
 
 Layout:
@@ -517,7 +517,7 @@ crates/artcraftctl/     Linux CLI
 plugins/                Omarchy bar plugin (QML)
 assets/                 Hub icon (.svg/.ico), app icons, screenshot
 scripts/                install.sh, uninstall.sh (Linux)
-.github/workflows/      Release (manual dev dispatch → tests, stable, draft release)
+.github/workflows/      Release (manual dev dispatch → tests, release, draft release)
 ```
 
 The core logic is free of UI dependencies and is shared by GUI and CLI through

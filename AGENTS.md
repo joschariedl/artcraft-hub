@@ -39,7 +39,7 @@ artcraft-hub/
 │   ├── screenshot.png
 │   └── icons/                  # embedded app icons (PNG, 256×256, padding-free)
 ├── scripts/                    # install.sh, uninstall.sh (Linux)
-├── .github/workflows/          # Release (manual dev dispatch → tests, stable, draft release)
+├── .github/workflows/          # Release (manual dev dispatch → tests, release, draft release)
 ├── README.md
 ├── AGENTS.md
 └── LICENSE
@@ -241,14 +241,14 @@ QML bar widget: `manifest.json`, `BarWidget.qml`, `ArtcraftPanel.qml`, `README.m
 - **Windows specifics:** portable zip/MSI, PowerShell extraction/shortcuts, stable per-app
   junctions, Start Menu shortcuts, `winres` icon, Windows-only `build.rs`.
 - **Branching and release model:** `main` (protected) = last released stable source; `dev` =
-  development (no CI on push); `stable` = unprotected staging branch. Manual
-  `workflow_dispatch` on `dev` (`.github/workflows/release.yml`) validates `main`/`stable` are
+  development (no CI on push); `release` = unprotected staging branch. Manual
+  `workflow_dispatch` on `dev` (`.github/workflows/release.yml`) validates `main`/`release` are
   ancestors of `dev` and `v<version>` is unused, runs Windows + Linux tests, builds:
   `artcraft-hub-windows-v<tag>.zip` (`artcraft-hub.exe`) and
-  `artcraft-hub-linux-v<tag>.tar.gz` (`artcraft-hub` + `artcraftctl`), fast-forwards `stable` to
+  `artcraft-hub-linux-v<tag>.tar.gz` (`artcraft-hub` + `artcraftctl`), fast-forwards `release` to
   the tested commit, and creates a **draft** release titled `v<version> – <descriptive title>`
-  with generated notes + both assets. Human step: merge `stable` → `main` via protected PR,
-  publish the draft (tag created), then fast-forward `dev`/`stable` to `main` for the next cycle.
+  with generated notes + both assets. Human step: merge `release` → `main` via protected PR,
+  publish the draft (tag created), then fast-forward `dev`/`release` to `main` for the next cycle.
   `build.yml` is removed — no push-triggered CI. Requires `workflow_dispatch` inputs `confirm`
   (`publish`) and `title`; drafted release must not already exist.
 - **Window geometry:** `state_dir/window.json`, 800 ms startup guard; Hyprland honors workspace
