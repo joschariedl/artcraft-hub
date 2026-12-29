@@ -5,6 +5,7 @@
 //! answers are returned instead of panicking, and callers decide what a 404 or
 //! a 429 means.
 
+use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -47,6 +48,14 @@ pub fn agent(timeout: Duration) -> ureq::Agent {
         .timeout_global(Some(timeout))
         .build()
         .into()
+}
+
+/// Shared agent for GitHub release metadata and checksum manifest requests.
+/// Parallel checks reuse its connection pool and TLS sessions instead of
+/// opening a fresh client for every app.
+pub fn github_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| agent(Duration::from_secs(45)))
 }
 
 pub fn get(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)], max_body: u64) -> Result<Reply> {

@@ -14,6 +14,8 @@
 //!   because the compositor decides where the window goes.
 
 use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -175,14 +177,20 @@ pub fn hyprland_active() -> bool {
 pub fn spawn_monitor(
     geometry: &Geometry,
     ctx: &egui::Context,
+    focused: Arc<AtomicBool>,
 ) -> Option<std::sync::mpsc::Receiver<WindowState>> {
     #[cfg(target_os = "linux")]
     {
-        hyprland::spawn_monitor(geometry.main, geometry.main_maximized, ctx.clone())
+        hyprland::spawn_monitor(
+            geometry.main,
+            geometry.main_maximized,
+            ctx.clone(),
+            focused,
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (geometry, ctx);
+        let _ = (geometry, ctx, focused);
         None
     }
 }
@@ -418,6 +426,7 @@ mod hyprland {
         saved: Option<Rect>,
         maximized: bool,
         ctx: egui::Context,
+        focused: Arc<AtomicBool>,
     ) -> Option<Receiver<WindowState>> {
         if !active() {
             return None;
@@ -461,7 +470,15 @@ mod hyprland {
                             last = Some(state);
                         }
                     }
-                    pause(750);
+                    // Poll frequently while the window is focused so drags and
+                    // resizes are captured promptly; back off when unfocused
+                    // (the exit snapshot still saves the final rectangle).
+                    let interval = if focused.load(Ordering::Relaxed) {
+                        750
+                    } else {
+                        2500
+                    };
+                    pause(interval);
                 }
             })
             .ok()?;

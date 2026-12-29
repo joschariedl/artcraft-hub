@@ -5,10 +5,12 @@
 //! verified against the release's `SHA256SUMS.txt` and VirusTotal before a
 //! single byte is extracted.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -107,7 +109,13 @@ impl Palette {
         let wash = |base: Color32, other: Color32, t: f32, a: u8| {
             with_alpha(mix_color(base, other, t), a)
         };
-        let on_accent = if relative_luminance(theme.accent) > 0.42 {
+        // Pick whichever candidate text colour has the higher contrast
+        // against the accent, instead of a fixed brightness threshold.
+        let accent_luminance = relative_luminance(theme.accent);
+        let contrast = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        let dark_contrast = contrast(accent_luminance, relative_luminance([8, 17, 15]));
+        let light_contrast = contrast(accent_luminance, relative_luminance([250, 250, 252]));
+        let on_accent = if dark_contrast >= light_contrast {
             Color32::from_rgb(8, 17, 15)
         } else {
             Color32::from_rgb(250, 250, 252)
@@ -170,17 +178,36 @@ impl Palette {
 }
 
 static PALETTE: OnceLock<RwLock<Palette>> = OnceLock::new();
+static PALETTE_GENERATION: AtomicU32 = AtomicU32::new(1);
+
+thread_local! {
+    static PALETTE_CACHE: Cell<Option<(u32, Palette)>> = const { Cell::new(None) };
+}
 
 fn palette_lock() -> &'static RwLock<Palette> {
     PALETTE.get_or_init(|| RwLock::new(Palette::from_theme(&Theme::default())))
 }
 
+/// Returns the current palette. The per-thread cache avoids taking the lock
+/// on every colour accessor call; `set_palette` bumps the generation so all
+/// threads pick up live theme changes on their next read.
 fn palette() -> Palette {
-    *palette_lock().read().unwrap_or_else(|e| e.into_inner())
+    let generation = PALETTE_GENERATION.load(Ordering::Acquire);
+    PALETTE_CACHE.with(|cache| {
+        if let Some((cached_generation, cached)) = cache.get() {
+            if cached_generation == generation {
+                return cached;
+            }
+        }
+        let fresh = *palette_lock().read().unwrap_or_else(|e| e.into_inner());
+        cache.set(Some((generation, fresh)));
+        fresh
+    })
 }
 
 fn set_palette(theme: &Theme) {
     *palette_lock().write().unwrap_or_else(|e| e.into_inner()) = Palette::from_theme(theme);
+    PALETTE_GENERATION.fetch_add(1, Ordering::Release);
 }
 
 fn bg() -> Color32 { palette().bg }
@@ -262,6 +289,28 @@ fn paint_backdrop(painter: &egui::Painter, rect: egui::Rect) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
+    // Cache the mesh across frames; it only changes when the theme or the
+    // window rectangle changes.
+    let mut key: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in [
+        p.dark as u8,
+        p.bg.r(), p.bg.g(), p.bg.b(),
+        p.raw_card.r(), p.raw_card.g(), p.raw_card.b(),
+        p.accent.r(), p.accent.g(), p.accent.b(),
+    ] {
+        key ^= byte as u64;
+        key = key.wrapping_mul(0x100_0000_01b3);
+    }
+    static BACKDROP_CACHE: std::sync::Mutex<
+        Option<(u64, egui::Rect, Arc<egui::Mesh>)>,
+    > = std::sync::Mutex::new(None);
+    let mut cache = BACKDROP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_key, cached_rect, mesh)) = cache.as_ref() {
+        if *cached_key == key && *cached_rect == rect {
+            painter.add(egui::Shape::mesh(Arc::clone(mesh)));
+            return;
+        }
+    }
     let base_top = if p.dark {
         mix_color(p.bg, p.raw_card, 0.30)
     } else {
@@ -312,7 +361,9 @@ fn paint_backdrop(painter: &egui::Painter, rect: egui::Rect) {
             mesh.add_triangle(i + 1, below + 1, below);
         }
     }
-    painter.add(egui::Shape::mesh(mesh));
+    let mesh = Arc::new(mesh);
+    painter.add(egui::Shape::mesh(Arc::clone(&mesh)));
+    *cache = Some((key, rect, mesh));
 }
 
 /// Applies the current palette to egui's visuals and text styles. Called on
@@ -689,6 +740,7 @@ struct HubApp {
     last_geometry_save: Option<Instant>,
     hypr_rx: Option<Receiver<window::WindowState>>,
     hypr_active: bool,
+    window_focused: Arc<AtomicBool>,
     scroll_to_top: bool,
     last_title: String,
     detail_row_height: f32,
@@ -713,7 +765,12 @@ impl HubApp {
         set_palette(&theme);
         apply_visuals(&cc.egui_ctx);
         let (tx, rx) = channel();
-        let hypr_rx = window::spawn_monitor(&geometry, &cc.egui_ctx);
+        let window_focused = Arc::new(AtomicBool::new(true));
+        let hypr_rx = window::spawn_monitor(
+            &geometry,
+            &cc.egui_ctx,
+            Arc::clone(&window_focused),
+        );
         let filter = Filter::from_key(geometry.filter.as_deref());
         let next_check_at = Instant::now() + check_interval(&cfg);
 
@@ -745,6 +802,7 @@ impl HubApp {
             last_geometry_save: None,
             hypr_active: hypr_rx.is_some(),
             hypr_rx,
+            window_focused,
             scroll_to_top: false,
             last_title: String::new(),
             detail_row_height: 0.0,
@@ -1141,7 +1199,6 @@ impl HubApp {
                     self.download = None;
                     self.cancel = None;
                     self.batch = None;
-                    self.vt_cache = VtCache::load(&self.paths);
                     let errors = statuses.iter().filter(|s| s.error.is_some()).count();
                     self.statuses = statuses;
                     let selection_exists = self
@@ -1565,6 +1622,15 @@ impl HubApp {
                                     });
                                 })
                                 .response;
+                            let row = row.interact(Sense::click());
+                            row.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    true,
+                                    selected,
+                                    &status.name,
+                                )
+                            });
                             if selected {
                                 let rect = row.rect;
                                 let bar = egui::Rect::from_min_size(
@@ -1573,7 +1639,15 @@ impl HubApp {
                                 );
                                 ui.painter().rect_filled(bar, CornerRadius::same(2), accent());
                             }
-                            if row.interact(Sense::click()).clicked() {
+                            if row.has_focus() {
+                                ui.painter().rect_stroke(
+                                    row.rect,
+                                    CornerRadius::same(12),
+                                    Stroke::new(2.0, accent()),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if row.clicked() {
                                 clicked = Some(status.id.clone());
                             }
                             card_gap(ui);
@@ -1730,12 +1804,15 @@ impl HubApp {
                         card_gap(ui);
                     }
 
-                    let Some(status) = self
-                        .statuses
+                    // Move the list out temporarily so the selected status can
+                    // be borrowed while calling &mut self helpers — avoids
+                    // cloning the whole AppStatus (plan, notes, versions) each frame.
+                    let statuses = std::mem::take(&mut self.statuses);
+                    let Some(status) = statuses
                         .iter()
                         .find(|s| Some(&s.id) == self.selected.as_ref())
-                        .cloned()
                     else {
+                        self.statuses = statuses;
                         ui.centered_and_justified(|ui| {
                             if self.busy.is_some() {
                                 ui.add(egui::Spinner::new().size(28.0).color(accent()));
@@ -1748,7 +1825,7 @@ impl HubApp {
 
                     let app = catalog::by_id(&status.id);
                     ui.horizontal(|ui| {
-                        self.icon(ui, &status, 92.0);
+                        self.icon(ui, status, 92.0);
                         ui.add_space(10.0);
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
@@ -1758,9 +1835,9 @@ impl HubApp {
                                         .strong()
                                         .color(text()),
                                 );
-                                let (label, color) = status_pill(&status);
+                                let (label, color) = status_pill(status);
                                 status_badge(ui, label, color);
-                                if let Some((label, color)) = release_channel_badge(&status) {
+                                if let Some((label, color)) = release_channel_badge(status) {
                                     mini_badge(ui, label, color);
                                 }
                             });
@@ -1779,7 +1856,7 @@ impl HubApp {
                     });
 
                     card_gap(ui);
-                    self.action_row(ui, &status, &ctx);
+                    self.action_row(ui, status, &ctx);
                     card_gap(ui);
 
                     // Info and Security share a row of equal-height boxes when
@@ -1789,8 +1866,8 @@ impl HubApp {
                         let mut info_height = 0.0;
                         let mut security_height = 0.0;
                         card_columns(ui, 2, |cols| {
-                            info_height = self.info_card(&mut cols[0], &status, target, &ctx);
-                            security_height = self.security_card(&mut cols[1], &status, target);
+                            info_height = self.info_card(&mut cols[0], status, target, &ctx);
+                            security_height = self.security_card(&mut cols[1], status, target);
                         });
                         let wanted = info_height.max(security_height);
                         if (wanted - self.detail_row_height).abs() > 0.5 {
@@ -1798,12 +1875,13 @@ impl HubApp {
                             ctx.request_repaint();
                         }
                     } else {
-                        self.info_card(ui, &status, 0.0, &ctx);
+                        self.info_card(ui, status, 0.0, &ctx);
                         card_gap(ui);
-                        self.security_card(ui, &status, 0.0);
+                        self.security_card(ui, status, 0.0);
                     }
                     card_gap(ui);
-                    self.release_notes_card(ui, &status);
+                    self.release_notes_card(ui, status);
+                    self.statuses = statuses;
                 });
             });
     }
@@ -2906,6 +2984,8 @@ impl eframe::App for HubApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         paint_backdrop(ui.painter(), ui.max_rect());
         let ctx = ui.ctx().clone();
+        self.window_focused
+            .store(ctx.input(|i| i.focused), Ordering::Relaxed);
         self.drain(&ctx);
 
         // Geometry reported by the Hyprland helper (Wayland has no native
@@ -3201,6 +3281,9 @@ fn masonry_grid<T: Copy>(
 fn nav_tab(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(88.0, 32.0), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+    });
     let painter = ui.painter();
     if active {
         painter.rect_filled(rect, CornerRadius::same(10), palette().tab_active);
@@ -3232,6 +3315,14 @@ fn nav_tab(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
         font,
         color,
     );
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(2.0, accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
     response.clicked()
 }
 
@@ -3243,6 +3334,9 @@ fn filter_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let size = Vec2::new(measure.size().x + 18.0, 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+    });
     let painter = ui.painter();
     let (fill, text_color, stroke) = if active {
         (
@@ -3269,6 +3363,14 @@ fn filter_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     }
     let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(12.0), text_color);
     painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(13),
+            Stroke::new(2.0, accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
     response.clicked()
 }
 
@@ -3890,5 +3992,43 @@ mod tests {
         let icon = icon_color_image(&source, 23);
         assert_eq!(icon.size, [23, 23]);
         assert!(icon.pixels.iter().all(|p| p.a() == 255));
+    }
+
+    #[test]
+    fn glass_palette_stays_legible_for_dark_and_light_themes() {
+        let contrast = |a: Color32, b: Color32| {
+            let la = relative_luminance([a.r(), a.g(), a.b()]);
+            let lb = relative_luminance([b.r(), b.g(), b.b()]);
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        };
+
+        let dark = Palette::from_theme(&Theme::default());
+        assert!(dark.dark);
+        assert!(contrast(dark.on_accent, dark.accent) >= 4.5);
+        for surface in [dark.panel, dark.card, dark.row, dark.input, dark.primary] {
+            assert!(surface.a() < 255, "glass surface should be translucent");
+        }
+
+        let light_theme = Theme::from_toml(
+            "mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\naccent = \"#8839ef\"\ndark_background = \"#e6e9ef\"\nlighter_background = \"#ffffff\"\ngreen = \"#40a02b\"\nyellow = \"#fe640b\"\nred = \"#d20f39\"\n",
+            Some("catppuccin-latte".into()),
+        );
+        let light = Palette::from_theme(&light_theme);
+        assert!(!light.dark);
+        assert!(contrast(light.on_accent, light.accent) >= 4.5);
+        let [cr, cg, cb, ca] = light.card.to_srgba_unmultiplied();
+        let card_over_bg = mix_color(light.bg, Color32::from_rgb(cr, cg, cb), ca as f32 / 255.0);
+        assert!(contrast(light.text, card_over_bg) >= 7.0);
+
+        // Bright and dark accents both pick the higher-contrast label colour.
+        for accent in ["#40d0b4", "#8839ef", "#facc15", "#1e3a8a"] {
+            let theme =
+                Theme::from_toml(&format!("mode = \"dark\"\naccent = \"{accent}\"\n"), None);
+            let palette = Palette::from_theme(&theme);
+            assert!(
+                contrast(palette.on_accent, palette.accent) >= 4.5,
+                "accent {accent} has too little button-label contrast"
+            );
+        }
     }
 }

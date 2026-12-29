@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -240,33 +241,54 @@ fn run_checks(
     progress: ProgressFn<'_>,
 ) -> Vec<CheckResult> {
     let workers = cfg.parallel_checks.clamp(1, 8) as usize;
-    if workers <= 1 || tasks.len() <= 1 {
-        return tasks
-            .iter()
-            .map(|task| check_one(task, cfg, force, progress))
-            .collect();
-    }
+    run_ordered(&tasks, workers, |task| {
+        check_one(task, cfg, force, progress)
+    })
+}
 
-    let chunk_size = tasks.len().div_ceil(workers);
-    let mut results = Vec::with_capacity(tasks.len());
+/// Runs `work` across worker threads with a shared index so slower items do
+/// not stall a whole fixed chunk, while the returned results keep input order.
+fn run_ordered<T, R>(
+    items: &[T],
+    workers: usize,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+{
+    if workers <= 1 || items.len() <= 1 {
+        return items.iter().map(&work).collect();
+    }
+    let workers = workers.min(items.len());
+    let next = AtomicUsize::new(0);
+    let mut slots: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for chunk in tasks.chunks(chunk_size) {
-            let chunk = chunk.to_vec();
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let next = &next;
+            let work = &work;
             handles.push(scope.spawn(move || {
-                chunk
-                    .iter()
-                    .map(|task| check_one(task, cfg, force, progress))
-                    .collect::<Vec<_>>()
+                let mut local = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= items.len() {
+                        break;
+                    }
+                    local.push((index, work(&items[index])));
+                }
+                local
             }));
         }
         for handle in handles {
-            if let Ok(chunk) = handle.join() {
-                results.extend(chunk);
+            if let Ok(local) = handle.join() {
+                for (index, result) in local {
+                    slots[index] = Some(result);
+                }
             }
         }
     });
-    results
+    slots.into_iter().flatten().collect()
 }
 
 fn check_one(
@@ -1177,5 +1199,20 @@ mod tests {
         assert_eq!(version_label(Some("0.13.0"), Some("0.14.0")), "0.13.0 → 0.14.0");
         assert_eq!(version_label(Some("0.14.0"), Some("0.13.0")), "0.14.0");
         assert_eq!(version_label(None, Some("1.0.0")), "not installed → 1.0.0");
+    }
+
+    #[test]
+    fn run_ordered_balances_work_and_preserves_order() {
+        let items: Vec<u32> = (0..24).collect();
+        let seen = AtomicUsize::new(0);
+        let results = run_ordered(&items, 4, |item| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            if *item % 5 == 0 {
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            *item * 2
+        });
+        assert_eq!(results, items.iter().map(|item| item * 2).collect::<Vec<_>>());
+        assert_eq!(seen.load(Ordering::Relaxed), items.len());
     }
 }
