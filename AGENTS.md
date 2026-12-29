@@ -189,6 +189,12 @@ Native GUI. eframe 0.37 + egui 0.37.
     stay readable via theme-derived blends instead of hard-coded whites.
   - **Theme:** live reload after saving settings; `RwLock` palette in `OnceLock` (`set_palette`,
     `apply_visuals`).
+  - **Wording & disclaimer:** UI copy is English, sentence case, with proper singular/plural
+    (`N app(s)` avoided in batch results and check errors). The sidebar footer always shows
+    “Unofficial · not affiliated with ArtCraft” (hover tooltip + Settings subtitle: independent
+    community project, not affiliated with or endorsed by ArtCraft or Storytold). Keep this
+    disclaimer visible in the UI and at the top of README.md; the app is not an official
+    ArtCraft/Storytold product.
   - **Keyboard:** F5/Ctrl+R refresh, Ctrl+F search, Ctrl+U updates, Ctrl+L log, Ctrl+, settings,
     1–4 filters, Esc closes dialogs. Ctrl shortcuts read modifiers from key events.
   - **Fonts:** bundled egui fonts lack `●`/`→`; use painter glyphs (`update_glyph`,

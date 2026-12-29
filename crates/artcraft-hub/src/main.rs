@@ -849,7 +849,7 @@ impl HubApp {
 
     fn spawn_check(&mut self, ctx: &egui::Context, force: bool) {
         if self.busy.is_some() {
-            self.toast("Please wait, a task is already running.", false);
+            self.toast("Please wait, another task is already running.", false);
             return;
         }
         self.busy = Some(Busy::Check);
@@ -990,10 +990,11 @@ impl HubApp {
                     }
                 }
             }
+            let unit = if total == 1 { "app" } else { "apps" };
             let mut text = if cancelled {
-                format!("Cancelled after {succeeded} of {total} {done_noun}.")
+                format!("Cancelled after {succeeded} of {total} {unit} {done_noun}.")
             } else {
-                format!("{succeeded} of {total} {done_noun}.")
+                format!("{succeeded} of {total} {unit} {done_noun}.")
             };
             if !failures.is_empty() {
                 text.push_str(" Failed: ");
@@ -1010,7 +1011,7 @@ impl HubApp {
     }
 
     fn spawn_upgrade(&mut self, ctx: &egui::Context, ids: Vec<String>) {
-        self.spawn_batch(ctx, ids, Busy::Upgrade, "Updating", "app(s) updated");
+        self.spawn_batch(ctx, ids, Busy::Upgrade, "Updating", "updated");
     }
 
     fn spawn_install_all(&mut self, ctx: &egui::Context) {
@@ -1020,12 +1021,12 @@ impl HubApp {
             .filter(|s| s.installed_version.is_none() && s.plan.is_some())
             .map(|s| s.id.clone())
             .collect();
-        self.spawn_batch(ctx, ids, Busy::InstallAll, "Installing", "app(s) installed");
+        self.spawn_batch(ctx, ids, Busy::InstallAll, "Installing", "installed");
     }
 
     fn spawn_retry_failed(&mut self, ctx: &egui::Context) {
         let ids = self.retry_ids.clone();
-        self.spawn_batch(ctx, ids, Busy::RetryFailed, "Retrying", "app(s) installed");
+        self.spawn_batch(ctx, ids, Busy::RetryFailed, "Retrying", "installed");
     }
 
     fn spawn_rollback(
@@ -1161,7 +1162,8 @@ impl HubApp {
                         }
                     }
                     if errors > 0 {
-                        self.push_log(format!("{} app(s) could not be checked.", errors));
+                        let unit = if errors == 1 { "app" } else { "apps" };
+                        self.push_log(format!("{errors} {unit} could not be checked."));
                     } else {
                         self.push_log("Release check complete.".to_string());
                     }
@@ -1454,7 +1456,7 @@ impl HubApp {
                         let vt = if self.cfg.vt_key().is_some() {
                             RichText::new("VirusTotal active").small().color(ok())
                         } else {
-                            RichText::new("VirusTotal key missing").small().color(bad())
+                            RichText::new("VirusTotal key not set").small().color(bad())
                         };
                         ui.label(vt);
                     });
@@ -1508,7 +1510,9 @@ impl HubApp {
 
                 let search = self.search.trim().to_lowercase();
                 let mut clicked = None;
+                let list_height = (ui.available_height() - 24.0).max(90.0);
                 egui::ScrollArea::vertical()
+                    .max_height(list_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let mut shown = 0usize;
@@ -1582,12 +1586,23 @@ impl HubApp {
                                 } else if !search.is_empty() {
                                     "No apps match your search."
                                 } else {
-                                    "No apps in this filter."
+                                    "No apps match this filter."
                                 };
                                 ui.label(RichText::new(message).small().color(muted()));
                             });
                         }
                     });
+                ui.add_space(2.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("Unofficial · not affiliated with ArtCraft")
+                            .small()
+                            .color(muted()),
+                    )
+                    .on_hover_text(
+                        "ArtCraft Hub is an independent community project and is not affiliated with or endorsed by ArtCraft or Storytold.",
+                    );
+                });
                 if let Some(id) = clicked {
                     if self.selected.as_deref() != Some(&id) {
                         self.scroll_to_top = true;
@@ -1707,7 +1722,7 @@ impl HubApp {
                                         )
                                         .color(text()),
                                     );
-                                    if ui.button("Set up now").clicked() {
+                                    if ui.button("Open Settings").clicked() {
                                         self.view = View::Settings;
                                     }
                                 });
@@ -2228,7 +2243,11 @@ impl HubApp {
                 check_line(
                     ui,
                     true,
-                    "No root; installs only into ~/.local",
+                    if cfg!(target_os = "windows") {
+                        "No admin rights required; installs only into %LOCALAPPDATA%"
+                    } else {
+                        "No root required; installs only into ~/.local"
+                    },
                 );
 
                 if let Some(plan) = plan {
@@ -2329,12 +2348,12 @@ impl HubApp {
                     }
                     if ui
                         .add(egui::Button::new("Copy diagnostics").small())
-                        .on_hover_text("Copy app details, verification data and the recent log (no secrets)")
+                        .on_hover_text("Copy app details, verification data and the recent log (contains no secrets)")
                         .clicked()
                     {
                         let report = self.diagnostic_report(status);
                         ui.ctx().copy_text(report);
-                        self.toast("Diagnostic report copied.", true);
+                        self.toast("Diagnostic report copied to the clipboard.", true);
                     }
                 });
                 ui.cursor().min.y - top
@@ -2346,10 +2365,17 @@ impl HubApp {
         ui.heading("Settings");
         ui.label(
             RichText::new(if cfg!(target_os = "windows") {
-                "Configuration is stored in the user config directory."
+                "Configuration is stored at %APPDATA%\\artcraft-hub\\config.toml."
             } else {
-                "Configuration is stored in ~/.config/artcraft-hub/config.toml with mode 0600."
+                "Configuration is stored at ~/.config/artcraft-hub/config.toml (mode 0600)."
             })
+            .small()
+            .color(muted()),
+        );
+        ui.label(
+            RichText::new(
+                "ArtCraft Hub is an independent community project and is not affiliated with or endorsed by ArtCraft or Storytold.",
+            )
             .small()
             .color(muted()),
         );
@@ -2385,7 +2411,7 @@ impl HubApp {
                                 ui.label(RichText::new("VirusTotal").strong().color(text()));
                                 ui.label(
                                     RichText::new(
-                                        "Public API: 4 requests per minute, 500 per day.",
+                                        "The public API allows 4 requests per minute and 500 per day.",
                                     )
                                     .small()
                                     .color(muted()),
@@ -2413,7 +2439,7 @@ impl HubApp {
                                 ui.label(RichText::new("GitHub").strong().color(text()));
                                 ui.label(
                                     RichText::new(
-                                        "Optional. Raises the API limit from 60 to 5,000 req/h.",
+                                        "Optional. Raises the API limit from 60 to 5,000 requests per hour.",
                                     )
                                     .small()
                                     .color(muted()),
@@ -2577,7 +2603,7 @@ impl HubApp {
                     .color(text()),
                 );
                 ui.label(
-                    RichText::new("Every update is re-checked via SHA-256 and VirusTotal.")
+                    RichText::new("Every update is verified with SHA-256 and VirusTotal.")
                         .small()
                         .color(muted()),
                 );
@@ -2618,7 +2644,7 @@ impl HubApp {
                             self.update_selection.insert(status.id.clone(), true);
                         }
                     }
-                    if ui.button("None").clicked() {
+                    if ui.button("Select none").clicked() {
                         for status in &updates {
                             self.update_selection.insert(status.id.clone(), false);
                         }
@@ -3603,7 +3629,7 @@ fn side_status(status: &AppStatus) -> (String, Color32) {
     if status.pinned {
         return (
             format!(
-                "Pinned - {}",
+                "Pinned to {}",
                 status.pinned_tag.as_deref().unwrap_or("?")
             ),
             accent(),
@@ -3624,14 +3650,14 @@ fn side_status(status: &AppStatus) -> (String, Color32) {
     if status.update_available {
         (
             format!(
-                "Update {} -> {}{beta_suffix}",
+                "Update {} to {}{beta_suffix}",
                 status.installed_version.as_deref().unwrap_or("?"),
                 status.latest_version.as_deref().unwrap_or("?")
             ),
             warn(),
         )
     } else if let Some(version) = &status.installed_version {
-        (format!("Installed - {version}{beta_suffix}"), ok())
+        (format!("Installed {version}{beta_suffix}"), ok())
     } else if let Some(error) = &status.error {
         if error.contains("No release") {
             ("No release yet".into(), muted())
@@ -3639,7 +3665,7 @@ fn side_status(status: &AppStatus) -> (String, Color32) {
             ("Check failed".into(), muted())
         }
     } else if let Some(latest) = &status.latest_version {
-        (format!("Not installed - {latest}{beta_suffix}"), muted())
+        (format!("Not installed · {latest}{beta_suffix}"), muted())
     } else {
         ("Unknown".into(), muted())
     }

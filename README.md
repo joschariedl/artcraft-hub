@@ -6,6 +6,8 @@
 
 A native installer and updater for the 16 **Storytold ArtCraft Craft Apps** on Arch Linux / [Omarchy](https://omarchy.org) under Wayland and on Windows 10/11. Built in Rust with egui — no Electron, no web view.
 
+> **Disclaimer:** ArtCraft Hub is an independent, unofficial community project and is **not affiliated with, sponsored by, or endorsed by ArtCraft or Storytold**. All product names, logos and trademarks belong to their respective owners.
+
 ArtCraft Hub downloads the official packages straight from GitHub releases, verifies them against `SHA256SUMS.txt` **and** VirusTotal, installs them per-user (no root/admin), and adds desktop/Start Menu entries with high-resolution icons. Updates default to **stable** releases; an opt-in **Beta channel** allows explicit `-beta` builds (RC, nightly and untagged releases are never offered).
 
 The Linux build ships three parts; the Windows build ships a single executable:
@@ -282,6 +284,9 @@ The UI shows all 16 supported apps with icon, installed version and the latest a
 - **Filters & search** – filter chips with live counts, search box, keyboard shortcuts (`F5` or
   `Ctrl+R` refresh, `Ctrl+F` search, `Ctrl+U` updates, `Ctrl+L` log, `Ctrl+,` settings,
   `1`–`4` filters, `Esc` close dialogs).
+- **Disclaimer in the app** – a small “Unofficial · not affiliated with ArtCraft” note sits at the
+  bottom of the sidebar, and Settings states that ArtCraft Hub is an independent community project
+  not affiliated with or endorsed by ArtCraft or Storytold (also shown on the note’s tooltip).
 - **Theme** – follows the active Omarchy theme automatically on Linux and applies changes
   immediately when saved (the frosted-glass surfaces, contrast-safe primary-button text and
   backdrop glows are all derived from the live theme colours).
