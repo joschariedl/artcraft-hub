@@ -134,7 +134,10 @@ Native GUI. eframe 0.37 + egui 0.37.
   - `on_exit` signature is cfg'd: `fn on_exit(&mut self)` on wgpu/Windows,
     `fn on_exit(&mut self, _gl)` on glow/Linux; both call `save_geometry_on_exit()`.
 - `main.rs` – `HubApp` (eframe::App). Views: Apps, Settings. Panels: top, bottom, left sidebar,
-  central.
+  central. CLI: `-h/--help`, `-V/--version`, `--screenshot <PATH>` (deterministic demo UI
+  rendered to a 1680×1230 PNG via `ViewportCommand::Screenshot` and exit; forces default dark
+  theme, demo statuses/VT cache, zoom 1.5, skips checks/geometry/network/writes; waits 700 ms
+  for the window to settle; used by docs and CI).
   - Background work: `spawn_check`, `spawn_install`, `spawn_batch` (used by
     `spawn_upgrade`, `spawn_install_all`, `spawn_retry_failed`), `spawn_rollback`,
     `spawn_vt_recheck`. `Msg::{Status, Progress, Batch, Done{text, ok, failed, cancelled}}`.
@@ -213,9 +216,10 @@ Native GUI. eframe 0.37 + egui 0.37.
   - **Accessibility:** `nav_tab`, `filter_chip` and sidebar app rows are focusable
     (`Sense::click()`) and expose `WidgetInfo::selected(Role::Button, …)`; focused controls draw
     an accent focus ring. Enter/Space activation comes from egui's `Response::clicked()`.
-  - **Tests:** 9 in the hub binary (date/size formatting, masonry column count/packing, icon
+  - **Tests:** 10 in the hub binary (date/size formatting, masonry column count/packing, icon
     resampling, Markdown helpers, window geometry sanitize/parse, dark/light glass palette
-    contrast & translucency). Core has 52 including `run_ordered` ordering/load test.
+    contrast & translucency, demo screenshot data). Core has 52 including `run_ordered`
+    ordering/load test.
 - `build.rs` – on Windows compiles `assets/artcraft-hub.ico` via `winres`; no-op elsewhere.
 - **Windows 11 mixed-DPI drag fix:** `[patch.crates-io] winit = { git =
   "https://github.com/storytold/winit.git", rev = "b357a3328792acc8e409d421c07c37ac0192fd08" }`
@@ -278,15 +282,17 @@ QML bar widget: `manifest.json`, `BarWidget.qml`, `ArtcraftPanel.qml`, `README.m
   `workflow_dispatch` on `dev` (`.github/workflows/release.yml`) validates `main`/`release` are
   ancestors of `dev` and `v<version>` is unused, runs Windows + Linux tests, builds:
   `artcraft-hub-windows-v<tag>.zip` (`artcraft-hub.exe`) and
-  `artcraft-hub-linux-v<tag>.tar.gz` (`artcraft-hub` + `artcraftctl`), fast-forwards `release` to
-  the tested commit, and creates a **draft** release titled `v<version> – <descriptive title>`
-  with generated notes + both assets. Human step: merge `release` → `main` via protected PR,
-  publish the draft (tag created), then fast-forward `dev`/`release` to `main` for the next cycle.
-  `build.yml` is removed — no push-triggered CI. Requires `workflow_dispatch` inputs `confirm`
-  (`publish`) and `title`; drafted release must not already exist.
+  `artcraft-hub-linux-v<tag>.tar.gz` (`artcraft-hub` + `artcraftctl`), captures the README
+  screenshot under Xvfb via `--screenshot`, and in `stage` refreshes `assets/screenshot.png`
+  (committing it on top of the tested dev commit when it changed), fast-forwards `release`, and
+  creates a **draft** release titled `v<version> – <descriptive title>` with generated notes +
+  both assets. Human step: merge `release` → `main` via protected PR, publish the draft (tag
+  created), then fast-forward `dev`/`release` to `main` for the next cycle. `build.yml` is
+  removed — no push-triggered CI. Requires `workflow_dispatch` inputs `confirm` (`publish`) and
+  `title`; drafted release must not already exist.
 - **Window geometry:** `state_dir/window.json`, 800 ms startup guard; Hyprland honors workspace
   layout; Windows/X11 native rectangle; PowerShell/notify-send notifications.
-- **Tests:** 51 in artcraft-core + 8 in artcraft-hub = 59. Run `cargo test --workspace` on Linux
+- **Tests:** 52 in artcraft-core + 10 in artcraft-hub = 62. Run `cargo test --workspace` on Linux
   or `cargo test -p artcraft-core -p artcraft-hub --locked` on Windows.
 
 ## Build & run
@@ -335,6 +341,9 @@ v0.2.0 Windows wgpu/DX12 renderer + monorepo merge · v0.3.0 frosted glass UI +
 wording/disclaimer + performance/accessibility pass. Workspace version is **0.3.0**
 (latest published tag: `v0.3.0`).
 
+- **Post-v0.3.0 dev:** `--screenshot <PATH>` deterministic demo mode; release workflow captures
+  the screenshot under Xvfb and commits the refreshed `assets/screenshot.png` to `release`
+  before the draft release; README screenshot updated to the frosted-glass UI.
 - **v0.3.0:** Frosted Glass UI (gradient backdrop, translucent glass tokens from
   Omarchy theme, 16 px cards, shadows, accent chips/rows, floating scrollbars), wording pass +
   independence disclaimer (sidebar footer/tooltip, Settings subtitle; README top),

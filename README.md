@@ -447,6 +447,13 @@ monitor polls quickly only while the window is focused and backs off when idle. 
 backdrop mesh and palette snapshot are cached per theme/window size, and the detail pane avoids
 cloning the selected app status every frame.
 
+**Screenshots.** `artcraft-hub --screenshot <PATH>` renders a deterministic demo UI (default dark
+theme, PhotoCraft selected, all apps installed, cached VirusTotal result) and writes a PNG without
+touching config, state or the network. The release workflow runs it under Xvfb, uploads the
+screenshot as an artifact, and commits the refreshed `assets/screenshot.png` into the `release`
+branch before creating the draft release, so the README screenshot stays current on every
+release.
+
 ---
 
 ## Troubleshooting

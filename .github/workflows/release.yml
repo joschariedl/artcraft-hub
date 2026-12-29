@@ -118,6 +118,18 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build Linux binaries
         run: cargo build --release -p artcraft-hub -p artcraftctl --locked
+      - name: Install Xvfb and Mesa for screenshot capture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libgl1-mesa-dri libegl1 libglx-mesa0 libxkbcommon-x11-0
+      - name: Capture README screenshot
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          timeout 60s xvfb-run -a -s "-screen 0 1920x1400x24" \
+            env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 WINIT_UNIX_BACKEND=x11 \
+            target/release/artcraft-hub --screenshot dist/screenshot.png
+          file dist/screenshot.png
       - name: Package Linux binaries
         run: |
           set -euo pipefail
@@ -131,6 +143,12 @@ jobs:
         with:
           name: linux-dist
           path: dist/artcraft-hub-linux-*.tar.gz
+          if-no-files-found: error
+      - name: Upload screenshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshot
+          path: dist/screenshot.png
           if-no-files-found: error
 
   stage:
@@ -151,6 +169,24 @@ jobs:
         with:
           name: linux-dist
           path: dist
+      - name: Download screenshot
+        uses: actions/download-artifact@v4
+        with:
+          name: screenshot
+          path: shot
+      - name: Update README screenshot
+        run: |
+          set -euo pipefail
+          if cmp -s shot/screenshot.png assets/screenshot.png; then
+            echo "README screenshot is already up to date." >> "$GITHUB_STEP_SUMMARY"
+          else
+            cp shot/screenshot.png assets/screenshot.png
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add assets/screenshot.png
+            git commit -m "docs: refresh README screenshot"
+            echo "README screenshot updated in \`$(git rev-parse --short HEAD)\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Fast-forward release and create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -162,8 +198,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main release dev --tags
           git merge-base --is-ancestor origin/release HEAD
-          # Fast-forward the unprotected release staging branch to the verified dev commit.
+          # Fast-forward the unprotected release staging branch to the verified dev commit
+          # (plus the refreshed README screenshot commit when it changed).
           git push origin HEAD:refs/heads/release
+          release_sha="$(git rev-parse --short HEAD)"
           ls -lh dist
           gh release create "$TAG" dist/*.zip dist/*.tar.gz \
             --draft \
@@ -174,7 +212,7 @@ jobs:
           {
             echo "### Release prepared for ${TAG}"
             echo ""
-            echo "Verified builds passed; \`release\` now points at \`${GITHUB_SHA}\`."
+            echo "Verified builds passed; \`release\` now points at \`${release_sha}\`."
             echo ""
             echo "1. Review and merge \`release\` into \`main\` via PR (protection stays on \`main\`)."
             echo "2. Publish the draft release: ${url}"
