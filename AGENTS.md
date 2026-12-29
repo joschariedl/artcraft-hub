@@ -39,7 +39,7 @@ artcraft-hub/
 │   ├── screenshot.png
 │   └── icons/                  # embedded app icons (PNG, 256×256, padding-free)
 ├── scripts/                    # install.sh, uninstall.sh (Linux)
-├── .github/workflows/          # Build (Windows CI) + Release (tag → Windows zip)
+├── .github/workflows/          # Release (manual dev dispatch → tests, stable, draft release)
 ├── README.md
 ├── AGENTS.md
 └── LICENSE
@@ -240,11 +240,17 @@ QML bar widget: `manifest.json`, `BarWidget.qml`, `ArtcraftPanel.qml`, `README.m
   keep `.part` for resume.
 - **Windows specifics:** portable zip/MSI, PowerShell extraction/shortcuts, stable per-app
   junctions, Start Menu shortcuts, `winres` icon, Windows-only `build.rs`.
-- **Release automation:** tag `v*` → `.github/workflows/release.yml` (windows-latest): test
-  core+hub, build `artcraft-hub.exe`, zip `artcraft-hub-windows-<tag>.zip`, create/refresh
-  release with `gh release create --generate-notes` (idempotent `--clobber` on retag). Linux is
-  source-only — **no Linux build/artifact in the release workflow**. `build.yml` runs Windows
-  core/hub tests + uploads artifact on main/PR.
+- **Branching and release model:** `main` (protected) = last released stable source; `dev` =
+  development (no CI on push); `stable` = unprotected staging branch. Manual
+  `workflow_dispatch` on `dev` (`.github/workflows/release.yml`) validates `main`/`stable` are
+  ancestors of `dev` and `v<version>` is unused, runs Windows + Linux tests, builds:
+  `artcraft-hub-windows-v<tag>.zip` (`artcraft-hub.exe`) and
+  `artcraft-hub-linux-v<tag>.tar.gz` (`artcraft-hub` + `artcraftctl`), fast-forwards `stable` to
+  the tested commit, and creates a **draft** release titled `v<version> – <descriptive title>`
+  with generated notes + both assets. Human step: merge `stable` → `main` via protected PR,
+  publish the draft (tag created), then fast-forward `dev`/`stable` to `main` for the next cycle.
+  `build.yml` is removed — no push-triggered CI. Requires `workflow_dispatch` inputs `confirm`
+  (`publish`) and `title`; drafted release must not already exist.
 - **Window geometry:** `state_dir/window.json`, 800 ms startup guard; Hyprland honors workspace
   layout; Windows/X11 native rectangle; PowerShell/notify-send notifications.
 - **Tests:** 51 in artcraft-core + 8 in artcraft-hub = 59. Run `cargo test --workspace` on Linux
