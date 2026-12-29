@@ -126,7 +126,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          timeout 60s xvfb-run -a -s "-screen 0 1920x1200x24" \
+          timeout 60s xvfb-run -a -s "-screen 0 1920x1400x24" \
             env -u WAYLAND_DISPLAY LIBGL_ALWAYS_SOFTWARE=1 WINIT_UNIX_BACKEND=x11 \
             target/release/artcraft-hub --screenshot dist/screenshot.png
           file dist/screenshot.png
