@@ -15,7 +15,7 @@
 
 use std::fs;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 
@@ -212,6 +212,7 @@ pub fn snapshot() -> Option<WindowState> {
 mod hyprland {
     use super::*;
     use serde_json::Value;
+    use std::sync::atomic::Ordering;
     use std::process::Command;
     use std::sync::mpsc::{self, Receiver};
     use std::time::{Duration, Instant};
