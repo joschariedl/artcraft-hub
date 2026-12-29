@@ -6,6 +6,8 @@
 
 A native installer and updater for the 16 **Storytold ArtCraft Craft Apps** on Arch Linux / [Omarchy](https://omarchy.org) under Wayland and on Windows 10/11. Built in Rust with egui — no Electron, no web view.
 
+> **Disclaimer:** ArtCraft Hub is an independent, unofficial community project and is **not affiliated with, sponsored by, or endorsed by ArtCraft or Storytold**. All product names, logos and trademarks belong to their respective owners.
+
 ArtCraft Hub downloads the official packages straight from GitHub releases, verifies them against `SHA256SUMS.txt` **and** VirusTotal, installs them per-user (no root/admin), and adds desktop/Start Menu entries with high-resolution icons. Updates default to **stable** releases; an opt-in **Beta channel** allows explicit `-beta` builds (RC, nightly and untagged releases are never offered).
 
 The Linux build ships three parts; the Windows build ships a single executable:
@@ -270,14 +272,24 @@ The UI shows all 16 supported apps with icon, installed version and the latest a
   startup guard keeps transient launch/DPI/maximize sizes from being saved.
 - **Log window** – floating log with **Copy** and **Clear**; drag/resize it and it reopens where
   you put it.
+- **Frosted Glass UI** – a translucent glass design system: a deep gradient backdrop with soft
+  accent glows shows through every semi-transparent panel and card. Cards use 16 px rounded
+  corners, hairline glass borders and soft deep shadows; buttons, chips, badges, tabs and input
+  fields use layered translucent fills with accent-tinted active states, and the selected app row
+  gets an accent bar. The design is built entirely from the active Omarchy theme tokens, so it
+  follows light and dark Omarchy themes automatically.
 - **Responsive layout** – Info and Security are equal-height boxes side by side with full-width
   Release notes below; Settings cards flow into a responsive 1–4 column masonry grid. Every box
-  has the same 12 px gap and symmetric inner padding.
+  has the same 14 px gap and symmetric inner padding.
 - **Filters & search** – filter chips with live counts, search box, keyboard shortcuts (`F5` or
   `Ctrl+R` refresh, `Ctrl+F` search, `Ctrl+U` updates, `Ctrl+L` log, `Ctrl+,` settings,
   `1`–`4` filters, `Esc` close dialogs).
+- **Disclaimer in the app** – a small “Unofficial · not affiliated with ArtCraft” note sits at the
+  bottom of the sidebar, and Settings states that ArtCraft Hub is an independent community project
+  not affiliated with or endorsed by ArtCraft or Storytold (also shown on the note’s tooltip).
 - **Theme** – follows the active Omarchy theme automatically on Linux and applies changes
-  immediately when saved.
+  immediately when saved (the frosted-glass surfaces, contrast-safe primary-button text and
+  backdrop glows are all derived from the live theme colours).
 
 ### CLI (Linux)
 
@@ -429,6 +441,12 @@ rolls back to the previous version.
 **Status.** `artcraftctl status` on Linux reads local status and cached metadata, so the call is
 essentially free for the bar plugin. `--refresh` or `check` force a network query.
 
+**Performance.** Parallel release checks share one pooled HTTP agent (reusing TLS connections across
+apps) and pull work from a shared queue so a slow app never stalls a worker. The Hyprland geometry
+monitor polls quickly only while the window is focused and backs off when idle. The frosted-glass
+backdrop mesh and palette snapshot are cached per theme/window size, and the detail pane avoids
+cloning the selected app status every frame.
+
 ---
 
 ## Troubleshooting
@@ -529,6 +547,7 @@ with `cfg(target_os = "windows")` / `cfg(unix)`; the Windows build pins a patche
 
 ## Version history
 
+- **v0.3.0** – Frosted Glass UI redesign built from the live Omarchy theme tokens (gradient backdrop with soft glows, translucent panels/cards/controls, rounded 16 px cards with deep shadows); wording pass across the UI; visible independence disclaimer in the sidebar and Settings (not affiliated with ArtCraft or Storytold); performance work (shared HTTP agent, work-stealing release checks, adaptive Hyprland polling, cached backdrop/palette, no per-frame status clone); keyboard focus rings/accessibility labels for tabs, chips and app rows; light/dark glass contrast tests.
 - **v0.2.0** – Windows renderer moved to wgpu on Direct3D 12 with a low-latency swapchain; Linux keeps glow/OpenGL. App icons are pre-scaled per physical pixel size with high-quality premultiplied-alpha resampling. Cancel/retry with per-app batch progress, scheduled checks + desktop notifications, full on-disk version list with Use & pin and Stable/Beta badges, Markdown release notes, richer security/VirusTotal details, Copy diagnostics, and a startup error dialog for missing Direct3D 12 support. Linux and Windows sources merged into this single repository.
 - **v0.1.10** – Stable-only updates by default with an opt-in **Beta channel** (explicit `-beta` releases only; RC, nightly, alpha and untagged builds are ignored); channel-scoped release cache; Windows 11 mixed-DPI multi-monitor drag fix (pinned winit backport); automated tag release workflow.
 - **v0.1.9** – Remember main and Log window positions/sizes; Hyprland honors the workspace layout (tiling/floating/scrolling); equal-height Info/Security boxes with full-width release notes; responsive 1–4 column masonry grid for Settings cards; symmetric 12 px gaps and padding; UI polish (counts, badges, richer app details, live theme reload, shortcuts).

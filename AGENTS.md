@@ -157,9 +157,10 @@ Native GUI. eframe 0.37 + egui 0.37.
   - **Responsive layout:** Info + Security equal-height two-column row (`detail_row_height`
     from measured natural heights, stacked under 640 px) + full-width Release notes below.
     Settings uses `masonry_columns` / `masonry_assign` / `masonry_grid` (1–4 equal-width
-    columns, shortest-column-first). `CARD_GAP = 12.0`; `card_columns` sets column gap,
+    columns, shortest-column-first). `CARD_GAP = 14.0`; `card_columns` sets column gap,
     `card_gap` tops up vertical spacing; symmetric `Margin::same(14)` detail / `same(12)`
-    settings.
+    settings. Detail and settings boxes use `glass_card_frame()` (16 px radius, translucent
+    fill, hairline border, soft deep shadow).
   - **Versions & channels:** Info card lists every on-disk version with Use & pin
     (`spawn_rollback(id, Some(version))`); Stable/Beta/Pre-release badges in header, sidebar
     (` · beta`), update dialog, version list and info rows.
@@ -175,14 +176,46 @@ Native GUI. eframe 0.37 + egui 0.37.
     recent log).
   - **Startup errors:** `show_startup_error()` opens a native `MessageBoxW` on Windows when
     `run_native` fails (e.g. no Direct3D 12 adapter); prints to stderr elsewhere.
-  - **Theme:** pill tabs, filter chips with live counts, `apply_visuals` + `RwLock` palette for
-    live theme reload after saving settings; `RwLock` palette in `OnceLock`.
+  - **Frosted Glass UI:** `Palette::from_theme` derives translucent glass tokens from the active
+    Omarchy theme (panel/card/row/border/input/chip/tab/button/primary washes, glass shadows,
+    contrast-safe `on_accent`). `paint_backdrop()` draws a full-window gradient mesh with accent
+    and cool-blue radial glows behind the panels; central panel fill is transparent and panels
+    use translucent fills. `glass_card_frame()` = 16 px radius + hairline border + `card_shadow()`;
+    `input_frame()` styles text fields; `nav_tab` uses a neutral glass pill; `filter_chip` uses
+    accent-tinted glass when active; selected sidebar rows use a translucent accent fill, accent
+    border and a 3 px accent bar; `status_badge`/`mini_badge`, warning banner, Advanced settings
+    card and toast use tinted glass; `apply_visuals` maps all widget states + floating scroll
+    bars, and `window_bg()` styles dialogs with the same glass language. Light Omarchy themes
+    stay readable via theme-derived blends instead of hard-coded whites.
+  - **Theme:** live reload after saving settings; `RwLock` palette in `OnceLock` (`set_palette`,
+    `apply_visuals`).
+  - **Wording & disclaimer:** UI copy is English, sentence case, with proper singular/plural
+    (`N app(s)` avoided in batch results and check errors). The sidebar footer always shows
+    “Unofficial · not affiliated with ArtCraft” (hover tooltip + Settings subtitle: independent
+    community project, not affiliated with or endorsed by ArtCraft or Storytold). Keep this
+    disclaimer visible in the UI and at the top of README.md; the app is not an official
+    ArtCraft/Storytold product.
   - **Keyboard:** F5/Ctrl+R refresh, Ctrl+F search, Ctrl+U updates, Ctrl+L log, Ctrl+, settings,
     1–4 filters, Esc closes dialogs. Ctrl shortcuts read modifiers from key events.
   - **Fonts:** bundled egui fonts lack `●`/`→`; use painter glyphs (`update_glyph`,
     `status_glyph`) and `gui_text()`; `–`, `·`, `…`, `⚠`, `≠` are available.
-  - Tests: 8 in the hub binary (date/size formatting, masonry column count/packing, icon
-    resampling, Markdown helpers, window geometry sanitize/parse).
+  - **Performance:** `net::github_agent()` is a `OnceLock` shared `ureq::Agent` (45 s) used by all
+    GitHub metadata/checksum requests so parallel checks reuse connections/TLS; `ops::run_checks`
+    uses `run_ordered` — an `AtomicUsize` shared work queue across up to `parallel_checks`
+    workers returning results in input order. Hyprland monitor polls every 750 ms while focused
+    (`Arc<AtomicBool>` updated each frame from `ctx.input(|i| i.focused)`) and every 2500 ms when
+    unfocused; exit `snapshot()` still saves the final rectangle. `paint_backdrop` caches the
+    gradient mesh (`Arc<Mesh>`) keyed by theme colours + rect; `palette()` uses a thread-local
+    cache invalidated by `PALETTE_GENERATION` (`AtomicU32`); `central()` temporarily moves
+    `self.statuses` out (restoring before returning) so the selected `AppStatus` is borrowed, not
+    cloned every frame; `VtCache` reloads only after mutating operations (`Msg::Done`), not on
+    every status check.
+  - **Accessibility:** `nav_tab`, `filter_chip` and sidebar app rows are focusable
+    (`Sense::click()`) and expose `WidgetInfo::selected(Role::Button, …)`; focused controls draw
+    an accent focus ring. Enter/Space activation comes from egui's `Response::clicked()`.
+  - **Tests:** 9 in the hub binary (date/size formatting, masonry column count/packing, icon
+    resampling, Markdown helpers, window geometry sanitize/parse, dark/light glass palette
+    contrast & translucency). Core has 52 including `run_ordered` ordering/load test.
 - `build.rs` – on Windows compiles `assets/artcraft-hub.ico` via `winres`; no-op elsewhere.
 - **Windows 11 mixed-DPI drag fix:** `[patch.crates-io] winit = { git =
   "https://github.com/storytold/winit.git", rev = "b357a3328792acc8e409d421c07c37ac0192fd08" }`
@@ -292,14 +325,22 @@ Uninstall (Linux): `./scripts/uninstall.sh [--apps] [--purge]`.
   `ReleaseVersion::channel()` and the GitHub `prerelease` flag before changing selection code.
 - Windows rendering requires Direct3D 12; `LIBGL_ALWAYS_SOFTWARE` is irrelevant on Windows.
 - `artcraftctl` is Linux-only; do not add it to the Windows build/release targets.
-- Do not build a Linux artifact in the GitHub release workflow (Linux releases are source-only;
-  no Linux job in `release.yml`).
+- The release workflow builds **both** artifacts: `artcraft-hub-windows-v<tag>.zip` and
+  `artcraft-hub-linux-v<tag>.tar.gz` (`artcraft-hub` + `artcraftctl`); keep both in `release.yml`.
 
 ## Recent changes (summary)
 
 Version history: v0.1.0 initial · v0.1.10 stable/beta channels + release workflow ·
-v0.2.0 Windows wgpu/DX12 renderer + monorepo merge.
+v0.2.0 Windows wgpu/DX12 renderer + monorepo merge · v0.3.0 frosted glass UI +
+wording/disclaimer + performance/accessibility pass. Workspace version is **0.3.0**
+(latest published tag: `v0.3.0`).
 
+- **v0.3.0:** Frosted Glass UI (gradient backdrop, translucent glass tokens from
+  Omarchy theme, 16 px cards, shadows, accent chips/rows, floating scrollbars), wording pass +
+  independence disclaimer (sidebar footer/tooltip, Settings subtitle; README top),
+  performance optimizations (shared GitHub HTTP agent, work-stealing `run_ordered`, adaptive
+  Hyprland polling, cached backdrop/palette mesh, no per-frame `AppStatus` clone, VtCache reload
+  only on mutations), custom-widget accessibility/focus rings, glass palette contrast tests.
 - Initial workspace: artcraft-core, artcraft-hub (GUI), artcraftctl (CLI); Linux/Windows merged
   into this single repository (Windows repo deleted).
 - **v0.2.0:** Windows renderer → wgpu on Direct3D 12 with low-latency swapchain

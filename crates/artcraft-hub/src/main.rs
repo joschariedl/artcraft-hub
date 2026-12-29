@@ -5,10 +5,12 @@
 //! verified against the release's `SHA256SUMS.txt` and VirusTotal before a
 //! single byte is extracted.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -32,7 +34,10 @@ mod window;
 
 #[derive(Clone, Copy)]
 struct Palette {
+    dark: bool,
     bg: Color32,
+    raw_card: Color32,
+    /// Translucent frosted-glass surfaces derived from the Omarchy theme.
     panel: Color32,
     card: Color32,
     card_hover: Color32,
@@ -43,41 +48,166 @@ struct Palette {
     ok: Color32,
     warn: Color32,
     bad: Color32,
+    on_accent: Color32,
+    window: Color32,
+    row: Color32,
+    row_selected: Color32,
+    line: Color32,
+    input: Color32,
+    chip: Color32,
+    chip_hover: Color32,
+    chip_active: Color32,
+    tab_active: Color32,
+    btn: Color32,
+    btn_hover: Color32,
+    btn_border: Color32,
+    primary: Color32,
+    primary_border: Color32,
+    glass_shadow: Color32,
+}
+
+fn mix_color(a: Color32, b: Color32, amount: f32) -> Color32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let blend = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * amount).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(blend(a.r(), b.r()), blend(a.g(), b.g()), blend(a.b(), b.b()))
+}
+
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+fn relative_luminance(c: [u8; 3]) -> f32 {
+    let channel = |v: u8| {
+        let x = v as f32 / 255.0;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
 }
 
 impl Palette {
     fn from_theme(theme: &Theme) -> Self {
         let to = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
-        let card = theme.card;
-        let card_hover = artcraft_core::theme::mix(card, theme.text, 0.08);
+        let bg = to(theme.background);
+        let raw_panel = to(theme.panel);
+        let raw_card = to(theme.card);
+        let text = to(theme.text);
+        let muted = to(theme.muted);
+        let accent = to(theme.accent);
+        let ok = to(theme.ok);
+        let warn = to(theme.warn);
+        let bad = to(theme.bad);
+        let dark = theme.dark;
+        // Low-alpha washes over the theme surfaces give the frosted-glass look
+        // in egui (which has no backdrop blur): the gradient backdrop and the
+        // blurred-glow colour show through every layer.
+        let wash = |base: Color32, other: Color32, t: f32, a: u8| {
+            with_alpha(mix_color(base, other, t), a)
+        };
+        // Pick whichever candidate text colour has the higher contrast
+        // against the accent, instead of a fixed brightness threshold.
+        let accent_luminance = relative_luminance(theme.accent);
+        let contrast = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        let dark_contrast = contrast(accent_luminance, relative_luminance([8, 17, 15]));
+        let light_contrast = contrast(accent_luminance, relative_luminance([250, 250, 252]));
+        let on_accent = if dark_contrast >= light_contrast {
+            Color32::from_rgb(8, 17, 15)
+        } else {
+            Color32::from_rgb(250, 250, 252)
+        };
+        let glass_panel = wash(raw_panel, text, 0.025, 162);
+        let glass_window = wash(raw_panel, text, 0.035, 238);
+        let glass_card = wash(raw_card, text, 0.055, 196);
+        let glass_card_hover = wash(raw_card, text, 0.10, 210);
+        let glass_row = wash(raw_panel, text, 0.045, 150);
+        let glass_row_selected = wash(raw_card, accent, 0.16, 205);
+        let glass_border = wash(raw_card, text, 0.12, 160);
+        let glass_line = wash(raw_panel, text, 0.10, 150);
+        let glass_input = wash(raw_card, text, 0.05, 135);
+        let glass_chip = wash(raw_card, text, 0.05, 140);
+        let glass_chip_hover = wash(raw_card, text, 0.09, 165);
+        let glass_chip_active = wash(raw_card, accent, 0.22, 205);
+        let glass_tab_active = wash(raw_card, text, 0.10, 155);
+        let glass_btn = wash(raw_card, text, 0.07, 150);
+        let glass_btn_hover = wash(raw_card, text, 0.12, 178);
+        let glass_btn_border = wash(raw_card, text, 0.15, 175);
+        let glass_primary = with_alpha(accent, 225);
+        let glass_primary_border = wash(accent, text, 0.22, 215);
+        let glass_shadow = if dark {
+            Color32::from_black_alpha(78)
+        } else {
+            Color32::from_black_alpha(34)
+        };
         Self {
-            bg: to(theme.background),
-            panel: to(theme.panel),
-            card: to(theme.card),
-            card_hover: to(card_hover),
-            border: to(theme.border),
-            text: to(theme.text),
-            muted: to(theme.muted),
-            accent: to(theme.accent),
-            ok: to(theme.ok),
-            warn: to(theme.warn),
-            bad: to(theme.bad),
+            dark,
+            bg,
+            raw_card,
+            panel: glass_panel,
+            card: glass_card,
+            card_hover: glass_card_hover,
+            border: glass_border,
+            text,
+            muted,
+            accent,
+            ok,
+            warn,
+            bad,
+            on_accent,
+            window: glass_window,
+            row: glass_row,
+            row_selected: glass_row_selected,
+            line: glass_line,
+            input: glass_input,
+            chip: glass_chip,
+            chip_hover: glass_chip_hover,
+            chip_active: glass_chip_active,
+            tab_active: glass_tab_active,
+            btn: glass_btn,
+            btn_hover: glass_btn_hover,
+            btn_border: glass_btn_border,
+            primary: glass_primary,
+            primary_border: glass_primary_border,
+            glass_shadow,
         }
     }
 }
 
 static PALETTE: OnceLock<RwLock<Palette>> = OnceLock::new();
+static PALETTE_GENERATION: AtomicU32 = AtomicU32::new(1);
+
+thread_local! {
+    static PALETTE_CACHE: Cell<Option<(u32, Palette)>> = const { Cell::new(None) };
+}
 
 fn palette_lock() -> &'static RwLock<Palette> {
     PALETTE.get_or_init(|| RwLock::new(Palette::from_theme(&Theme::default())))
 }
 
+/// Returns the current palette. The per-thread cache avoids taking the lock
+/// on every colour accessor call; `set_palette` bumps the generation so all
+/// threads pick up live theme changes on their next read.
 fn palette() -> Palette {
-    *palette_lock().read().unwrap_or_else(|e| e.into_inner())
+    let generation = PALETTE_GENERATION.load(Ordering::Acquire);
+    PALETTE_CACHE.with(|cache| {
+        if let Some((cached_generation, cached)) = cache.get() {
+            if cached_generation == generation {
+                return cached;
+            }
+        }
+        let fresh = *palette_lock().read().unwrap_or_else(|e| e.into_inner());
+        cache.set(Some((generation, fresh)));
+        fresh
+    })
 }
 
 fn set_palette(theme: &Theme) {
     *palette_lock().write().unwrap_or_else(|e| e.into_inner()) = Palette::from_theme(theme);
+    PALETTE_GENERATION.fetch_add(1, Ordering::Release);
 }
 
 fn bg() -> Color32 { palette().bg }
@@ -91,29 +221,208 @@ fn accent() -> Color32 { palette().accent }
 fn ok() -> Color32 { palette().ok }
 fn warn() -> Color32 { palette().warn }
 fn bad() -> Color32 { palette().bad }
+fn on_accent() -> Color32 { palette().on_accent }
+fn window_bg() -> Color32 { palette().window }
+fn line() -> Color32 { palette().line }
+fn input_bg() -> Color32 { palette().input }
+fn primary_fill() -> Color32 { palette().primary }
+fn primary_stroke() -> Stroke { Stroke::new(1.0, palette().primary_border) }
+
+fn row_bg(selected: bool) -> Color32 {
+    if selected { palette().row_selected } else { palette().row }
+}
+
+fn row_stroke(selected: bool) -> Stroke {
+    if selected {
+        Stroke::new(1.0, with_alpha(accent(), 140))
+    } else {
+        Stroke::new(1.0, border())
+    }
+}
+
+fn card_shadow() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 12],
+        blur: 34,
+        spread: 0,
+        color: palette().glass_shadow,
+    }
+}
+
+fn soft_shadow() -> egui::Shadow {
+    egui::Shadow {
+        offset: [0, 4],
+        blur: 16,
+        spread: 0,
+        color: palette().glass_shadow,
+    }
+}
+
+/// Shared frosted-glass card frame: translucent fill, 16 px radius, hairline
+/// border and a soft deep shadow.
+fn glass_card_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(card())
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::same(14))
+        .stroke(Stroke::new(1.0, border()))
+        .shadow(card_shadow())
+}
+
+fn input_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(input_bg())
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(10, 6))
+        .stroke(Stroke::new(1.0, border()))
+}
+
+fn tinted_glass(color: Color32, amount: f32, alpha: u8) -> Color32 {
+    with_alpha(mix_color(palette().raw_card, color, amount), alpha)
+}
+
+/// Paints the frosted-glass backdrop: a deep diagonal base with two soft
+/// radial glows (accent top-right, cool blue bottom-left) that show through
+/// every translucent panel and card while still following the Omarchy theme.
+fn paint_backdrop(painter: &egui::Painter, rect: egui::Rect) {
+    let p = palette();
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    // Cache the mesh across frames; it only changes when the theme or the
+    // window rectangle changes.
+    let mut key: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in [
+        p.dark as u8,
+        p.bg.r(), p.bg.g(), p.bg.b(),
+        p.raw_card.r(), p.raw_card.g(), p.raw_card.b(),
+        p.accent.r(), p.accent.g(), p.accent.b(),
+    ] {
+        key ^= byte as u64;
+        key = key.wrapping_mul(0x100_0000_01b3);
+    }
+    static BACKDROP_CACHE: std::sync::Mutex<
+        Option<(u64, egui::Rect, Arc<egui::Mesh>)>,
+    > = std::sync::Mutex::new(None);
+    let mut cache = BACKDROP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_key, cached_rect, mesh)) = cache.as_ref() {
+        if *cached_key == key && *cached_rect == rect {
+            painter.add(egui::Shape::mesh(Arc::clone(mesh)));
+            return;
+        }
+    }
+    let base_top = if p.dark {
+        mix_color(p.bg, p.raw_card, 0.30)
+    } else {
+        mix_color(p.bg, p.raw_card, 0.55)
+    };
+    let base_bottom = if p.dark {
+        mix_color(p.bg, Color32::from_rgb(5, 8, 13), 0.35)
+    } else {
+        mix_color(p.bg, p.raw_card, 0.20)
+    };
+    let second_glow = if p.dark {
+        Color32::from_rgb(72, 120, 255)
+    } else {
+        mix_color(p.accent, Color32::from_rgb(120, 160, 255), 0.55)
+    };
+    let accent_strength = if p.dark { 0.24 } else { 0.15 };
+    let second_strength = if p.dark { 0.20 } else { 0.09 };
+
+    let cols = 32usize;
+    let rows = 20usize;
+    let mut mesh = egui::Mesh::default();
+    for iy in 0..=rows {
+        let ty = iy as f32 / rows as f32;
+        for ix in 0..=cols {
+            let tx = ix as f32 / cols as f32;
+            let x = rect.left() + tx * rect.width();
+            let y = rect.top() + ty * rect.height();
+            let mut color = mix_color(base_top, base_bottom, ty);
+
+            let dx = (tx - 0.82) / 0.62;
+            let dy = (ty + 0.08) / 0.52;
+            let falloff = (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            color = mix_color(color, p.accent, falloff.powf(1.8) * accent_strength);
+
+            let dx = (tx - 0.08) / 0.58;
+            let dy = (ty - 1.08) / 0.50;
+            let falloff = (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+            color = mix_color(color, second_glow, falloff.powf(1.8) * second_strength);
+
+            mesh.colored_vertex(egui::Pos2::new(x, y), color);
+        }
+    }
+    for iy in 0..rows {
+        for ix in 0..cols {
+            let i = (iy * (cols + 1) + ix) as u32;
+            let below = i + (cols as u32 + 1);
+            mesh.add_triangle(i, i + 1, below);
+            mesh.add_triangle(i + 1, below + 1, below);
+        }
+    }
+    let mesh = Arc::new(mesh);
+    painter.add(egui::Shape::mesh(Arc::clone(&mesh)));
+    *cache = Some((key, rect, mesh));
+}
 
 /// Applies the current palette to egui's visuals and text styles. Called on
 /// startup and again when the settings are saved so theme changes apply live.
 fn apply_visuals(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
+    let p = palette();
+    let mut visuals = if p.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     visuals.panel_fill = bg();
-    visuals.window_fill = card();
-    visuals.extreme_bg_color = Color32::from_rgb(10, 13, 19);
+    visuals.window_fill = window_bg();
+    visuals.window_stroke = Stroke::new(1.0, border());
+    visuals.window_corner_radius = CornerRadius::same(16);
+    visuals.window_shadow = card_shadow();
+    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.popup_shadow = soft_shadow();
+    visuals.extreme_bg_color = input_bg();
     visuals.faint_bg_color = card();
+    visuals.code_bg_color = input_bg();
     visuals.override_text_color = Some(text());
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 37, 50);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(30, 37, 50);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(40, 49, 65);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(40, 49, 65);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(48, 58, 76);
-    visuals.selection.bg_fill = accent().linear_multiply(0.35);
+    visuals.hyperlink_color = accent();
+    visuals.selection.bg_fill = with_alpha(accent(), 72);
     visuals.selection.stroke = Stroke::new(1.0, accent());
+    visuals.widgets.noninteractive.bg_fill = card();
+    visuals.widgets.noninteractive.weak_bg_fill = card();
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, line());
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, text());
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(12);
+    visuals.widgets.inactive.bg_fill = p.btn;
+    visuals.widgets.inactive.weak_bg_fill = p.btn;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.btn_border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(10);
+    visuals.widgets.hovered.bg_fill = p.btn_hover;
+    visuals.widgets.hovered.weak_bg_fill = p.btn_hover;
+    visuals.widgets.hovered.bg_stroke =
+        Stroke::new(1.0, with_alpha(mix_color(p.btn_border, p.accent, 0.35), 195));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
+    visuals.widgets.active.bg_fill = p.chip_active;
+    visuals.widgets.active.weak_bg_fill = p.chip_active;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, with_alpha(p.accent, 160));
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.active.corner_radius = CornerRadius::same(10);
+    visuals.widgets.open.bg_fill = p.card_hover;
+    visuals.widgets.open.weak_bg_fill = p.card_hover;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.btn_border);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
+    visuals.widgets.open.corner_radius = CornerRadius::same(10);
     ctx.set_visuals(visuals);
 
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = Vec2::new(8.0, 8.0);
         style.spacing.button_padding = Vec2::new(12.0, 7.0);
+        style.spacing.scroll = egui::style::ScrollStyle::floating();
+        style.spacing.scroll.bar_width = 8.0;
+        style.spacing.scroll.floating_width = 6.0;
         style.text_styles.insert(
             egui::TextStyle::Heading,
             FontId::new(22.0, egui::FontFamily::Proportional),
@@ -431,6 +740,7 @@ struct HubApp {
     last_geometry_save: Option<Instant>,
     hypr_rx: Option<Receiver<window::WindowState>>,
     hypr_active: bool,
+    window_focused: Arc<AtomicBool>,
     scroll_to_top: bool,
     last_title: String,
     detail_row_height: f32,
@@ -455,7 +765,12 @@ impl HubApp {
         set_palette(&theme);
         apply_visuals(&cc.egui_ctx);
         let (tx, rx) = channel();
-        let hypr_rx = window::spawn_monitor(&geometry, &cc.egui_ctx);
+        let window_focused = Arc::new(AtomicBool::new(true));
+        let hypr_rx = window::spawn_monitor(
+            &geometry,
+            &cc.egui_ctx,
+            Arc::clone(&window_focused),
+        );
         let filter = Filter::from_key(geometry.filter.as_deref());
         let next_check_at = Instant::now() + check_interval(&cfg);
 
@@ -487,6 +802,7 @@ impl HubApp {
             last_geometry_save: None,
             hypr_active: hypr_rx.is_some(),
             hypr_rx,
+            window_focused,
             scroll_to_top: false,
             last_title: String::new(),
             detail_row_height: 0.0,
@@ -591,7 +907,7 @@ impl HubApp {
 
     fn spawn_check(&mut self, ctx: &egui::Context, force: bool) {
         if self.busy.is_some() {
-            self.toast("Please wait, a task is already running.", false);
+            self.toast("Please wait, another task is already running.", false);
             return;
         }
         self.busy = Some(Busy::Check);
@@ -732,10 +1048,11 @@ impl HubApp {
                     }
                 }
             }
+            let unit = if total == 1 { "app" } else { "apps" };
             let mut text = if cancelled {
-                format!("Cancelled after {succeeded} of {total} {done_noun}.")
+                format!("Cancelled after {succeeded} of {total} {unit} {done_noun}.")
             } else {
-                format!("{succeeded} of {total} {done_noun}.")
+                format!("{succeeded} of {total} {unit} {done_noun}.")
             };
             if !failures.is_empty() {
                 text.push_str(" Failed: ");
@@ -752,7 +1069,7 @@ impl HubApp {
     }
 
     fn spawn_upgrade(&mut self, ctx: &egui::Context, ids: Vec<String>) {
-        self.spawn_batch(ctx, ids, Busy::Upgrade, "Updating", "app(s) updated");
+        self.spawn_batch(ctx, ids, Busy::Upgrade, "Updating", "updated");
     }
 
     fn spawn_install_all(&mut self, ctx: &egui::Context) {
@@ -762,12 +1079,12 @@ impl HubApp {
             .filter(|s| s.installed_version.is_none() && s.plan.is_some())
             .map(|s| s.id.clone())
             .collect();
-        self.spawn_batch(ctx, ids, Busy::InstallAll, "Installing", "app(s) installed");
+        self.spawn_batch(ctx, ids, Busy::InstallAll, "Installing", "installed");
     }
 
     fn spawn_retry_failed(&mut self, ctx: &egui::Context) {
         let ids = self.retry_ids.clone();
-        self.spawn_batch(ctx, ids, Busy::RetryFailed, "Retrying", "app(s) installed");
+        self.spawn_batch(ctx, ids, Busy::RetryFailed, "Retrying", "installed");
     }
 
     fn spawn_rollback(
@@ -882,7 +1199,6 @@ impl HubApp {
                     self.download = None;
                     self.cancel = None;
                     self.batch = None;
-                    self.vt_cache = VtCache::load(&self.paths);
                     let errors = statuses.iter().filter(|s| s.error.is_some()).count();
                     self.statuses = statuses;
                     let selection_exists = self
@@ -903,7 +1219,8 @@ impl HubApp {
                         }
                     }
                     if errors > 0 {
-                        self.push_log(format!("{} app(s) could not be checked.", errors));
+                        let unit = if errors == 1 { "app" } else { "apps" };
+                        self.push_log(format!("{errors} {unit} could not be checked."));
                     } else {
                         self.push_log("Release check complete.".to_string());
                     }
@@ -1013,7 +1330,7 @@ impl HubApp {
                 egui::Frame::new()
                     .fill(panel())
                     .inner_margin(Margin::symmetric(18, 12))
-                    .stroke(Stroke::new(1.0, border())),
+                    .stroke(Stroke::new(1.0, line())),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1080,11 +1397,12 @@ impl HubApp {
                                     .add(
                                         egui::Button::new(
                                             RichText::new(updates_label(updates))
-                                                .color(Color32::BLACK)
+                                                .color(on_accent())
                                                 .strong(),
                                         )
-                                        .fill(accent())
-                                        .corner_radius(CornerRadius::same(8)),
+                                        .fill(primary_fill())
+                                        .stroke(primary_stroke())
+                                        .corner_radius(CornerRadius::same(10)),
                                     )
                                     .on_hover_text("Review and install available updates (Ctrl+U)")
                                     .clicked()
@@ -1101,11 +1419,12 @@ impl HubApp {
                                     .add(
                                         egui::Button::new(
                                             RichText::new(format!("Install all ({not_installed})"))
-                                                .color(Color32::BLACK)
+                                                .color(on_accent())
                                                 .strong(),
                                         )
-                                        .fill(accent())
-                                        .corner_radius(CornerRadius::same(8)),
+                                        .fill(primary_fill())
+                                        .stroke(primary_stroke())
+                                        .corner_radius(CornerRadius::same(10)),
                                     )
                                     .clicked()
                             {
@@ -1130,7 +1449,7 @@ impl HubApp {
                 egui::Frame::new()
                     .fill(panel())
                     .inner_margin(Margin::symmetric(18, 8))
-                    .stroke(Stroke::new(1.0, border())),
+                    .stroke(Stroke::new(1.0, line())),
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -1194,7 +1513,7 @@ impl HubApp {
                         let vt = if self.cfg.vt_key().is_some() {
                             RichText::new("VirusTotal active").small().color(ok())
                         } else {
-                            RichText::new("VirusTotal key missing").small().color(bad())
+                            RichText::new("VirusTotal key not set").small().color(bad())
                         };
                         ui.label(vt);
                     });
@@ -1209,7 +1528,7 @@ impl HubApp {
                 egui::Frame::new()
                     .fill(panel())
                     .inner_margin(Margin::symmetric(12, 12))
-                    .stroke(Stroke::new(1.0, border())),
+                    .stroke(Stroke::new(1.0, line())),
             )
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -1233,6 +1552,7 @@ impl HubApp {
                         egui::TextEdit::singleline(&mut self.search)
                             .id_source("search")
                             .hint_text("Search apps …")
+                            .frame(input_frame())
                             .desired_width(width),
                     );
                     if self.focus_search {
@@ -1247,7 +1567,9 @@ impl HubApp {
 
                 let search = self.search.trim().to_lowercase();
                 let mut clicked = None;
+                let list_height = (ui.available_height() - 24.0).max(90.0);
                 egui::ScrollArea::vertical()
+                    .max_height(list_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let mut shown = 0usize;
@@ -1264,13 +1586,10 @@ impl HubApp {
                             shown += 1;
                             let selected = self.selected.as_deref() == Some(&status.id);
                             let frame = egui::Frame::new()
-                                .fill(if selected { card_hover() } else { card() })
-                                .corner_radius(CornerRadius::same(10))
+                                .fill(row_bg(selected))
+                                .corner_radius(CornerRadius::same(12))
                                 .inner_margin(Margin::symmetric(10, 8))
-                                .stroke(Stroke::new(
-                                    1.0,
-                                    if selected { accent() } else { border() },
-                                ));
+                                .stroke(row_stroke(selected));
                             let row = frame
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
@@ -1303,7 +1622,32 @@ impl HubApp {
                                     });
                                 })
                                 .response;
-                            if row.interact(Sense::click()).clicked() {
+                            let row = row.interact(Sense::click());
+                            row.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    true,
+                                    selected,
+                                    &status.name,
+                                )
+                            });
+                            if selected {
+                                let rect = row.rect;
+                                let bar = egui::Rect::from_min_size(
+                                    rect.left_top() + Vec2::new(0.0, 7.0),
+                                    Vec2::new(3.0, (rect.height() - 14.0).max(4.0)),
+                                );
+                                ui.painter().rect_filled(bar, CornerRadius::same(2), accent());
+                            }
+                            if row.has_focus() {
+                                ui.painter().rect_stroke(
+                                    row.rect,
+                                    CornerRadius::same(12),
+                                    Stroke::new(2.0, accent()),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if row.clicked() {
                                 clicked = Some(status.id.clone());
                             }
                             card_gap(ui);
@@ -1316,12 +1660,23 @@ impl HubApp {
                                 } else if !search.is_empty() {
                                     "No apps match your search."
                                 } else {
-                                    "No apps in this filter."
+                                    "No apps match this filter."
                                 };
                                 ui.label(RichText::new(message).small().color(muted()));
                             });
                         }
                     });
+                ui.add_space(2.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("Unofficial · not affiliated with ArtCraft")
+                            .small()
+                            .color(muted()),
+                    )
+                    .on_hover_text(
+                        "ArtCraft Hub is an independent community project and is not affiliated with or endorsed by ArtCraft or Storytold.",
+                    );
+                });
                 if let Some(id) = clicked {
                     if self.selected.as_deref() != Some(&id) {
                         self.scroll_to_top = true;
@@ -1409,7 +1764,7 @@ impl HubApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(bg())
+                    .fill(Color32::TRANSPARENT)
                     .inner_margin(Margin::symmetric(24, 18)),
             )
             .show(ui, |ui| {
@@ -1427,10 +1782,11 @@ impl HubApp {
                 scroll.show(ui, |ui| {
                     if self.cfg.vt_key().is_none() {
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(58, 30, 34))
-                            .corner_radius(CornerRadius::same(10))
+                            .fill(tinted_glass(bad(), 0.16, 205))
+                            .corner_radius(CornerRadius::same(14))
                             .inner_margin(Margin::same(14))
-                            .stroke(Stroke::new(1.0, bad().linear_multiply(0.6)))
+                            .stroke(Stroke::new(1.0, with_alpha(bad(), 115)))
+                            .shadow(soft_shadow())
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new("⚠").color(bad()).strong());
@@ -1440,7 +1796,7 @@ impl HubApp {
                                         )
                                         .color(text()),
                                     );
-                                    if ui.button("Set up now").clicked() {
+                                    if ui.button("Open Settings").clicked() {
                                         self.view = View::Settings;
                                     }
                                 });
@@ -1448,12 +1804,15 @@ impl HubApp {
                         card_gap(ui);
                     }
 
-                    let Some(status) = self
-                        .statuses
+                    // Move the list out temporarily so the selected status can
+                    // be borrowed while calling &mut self helpers — avoids
+                    // cloning the whole AppStatus (plan, notes, versions) each frame.
+                    let statuses = std::mem::take(&mut self.statuses);
+                    let Some(status) = statuses
                         .iter()
                         .find(|s| Some(&s.id) == self.selected.as_ref())
-                        .cloned()
                     else {
+                        self.statuses = statuses;
                         ui.centered_and_justified(|ui| {
                             if self.busy.is_some() {
                                 ui.add(egui::Spinner::new().size(28.0).color(accent()));
@@ -1466,25 +1825,25 @@ impl HubApp {
 
                     let app = catalog::by_id(&status.id);
                     ui.horizontal(|ui| {
-                        self.icon(ui, &status, 92.0);
+                        self.icon(ui, status, 92.0);
                         ui.add_space(10.0);
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(&status.name)
-                                        .size(30.0)
+                                        .size(28.0)
                                         .strong()
                                         .color(text()),
                                 );
-                                let (label, color) = status_pill(&status);
+                                let (label, color) = status_pill(status);
                                 status_badge(ui, label, color);
-                                if let Some((label, color)) = release_channel_badge(&status) {
+                                if let Some((label, color)) = release_channel_badge(status) {
                                     mini_badge(ui, label, color);
                                 }
                             });
                             ui.label(
                                 RichText::new(&status.tagline)
-                                    .size(15.0)
+                                    .size(14.5)
                                     .color(muted()),
                             );
                             if let Some(app) = app {
@@ -1497,7 +1856,7 @@ impl HubApp {
                     });
 
                     card_gap(ui);
-                    self.action_row(ui, &status, &ctx);
+                    self.action_row(ui, status, &ctx);
                     card_gap(ui);
 
                     // Info and Security share a row of equal-height boxes when
@@ -1507,8 +1866,8 @@ impl HubApp {
                         let mut info_height = 0.0;
                         let mut security_height = 0.0;
                         card_columns(ui, 2, |cols| {
-                            info_height = self.info_card(&mut cols[0], &status, target, &ctx);
-                            security_height = self.security_card(&mut cols[1], &status, target);
+                            info_height = self.info_card(&mut cols[0], status, target, &ctx);
+                            security_height = self.security_card(&mut cols[1], status, target);
                         });
                         let wanted = info_height.max(security_height);
                         if (wanted - self.detail_row_height).abs() > 0.5 {
@@ -1516,22 +1875,19 @@ impl HubApp {
                             ctx.request_repaint();
                         }
                     } else {
-                        self.info_card(ui, &status, 0.0, &ctx);
+                        self.info_card(ui, status, 0.0, &ctx);
                         card_gap(ui);
-                        self.security_card(ui, &status, 0.0);
+                        self.security_card(ui, status, 0.0);
                     }
                     card_gap(ui);
-                    self.release_notes_card(ui, &status);
+                    self.release_notes_card(ui, status);
+                    self.statuses = statuses;
                 });
             });
     }
 
     fn release_notes_card(&self, ui: &mut egui::Ui, status: &AppStatus) {
-        egui::Frame::new()
-            .fill(card())
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(14))
-            .stroke(Stroke::new(1.0, border()))
+        glass_card_frame()
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.label(RichText::new("Release notes").strong().color(text()));
@@ -1567,10 +1923,11 @@ impl HubApp {
                 .add_enabled(
                     enabled,
                     egui::Button::new(
-                        RichText::new(install_label).strong().color(Color32::BLACK),
+                        RichText::new(install_label).strong().color(on_accent()),
                     )
-                    .fill(accent())
-                    .corner_radius(CornerRadius::same(8))
+                    .fill(primary_fill())
+                    .stroke(primary_stroke())
+                    .corner_radius(CornerRadius::same(10))
                     .min_size(Vec2::new(140.0, 34.0)),
                 )
                 .clicked()
@@ -1583,7 +1940,7 @@ impl HubApp {
                 && ui
                     .add(
                         egui::Button::new(RichText::new("Retry").color(text()))
-                            .corner_radius(CornerRadius::same(8))
+                            .corner_radius(CornerRadius::same(10))
                             .min_size(Vec2::new(80.0, 34.0)),
                     )
                     .on_hover_text("Retry this app after the failure")
@@ -1597,7 +1954,7 @@ impl HubApp {
                     .add_enabled(
                         !busy,
                         egui::Button::new(RichText::new("Open").color(text()))
-                            .corner_radius(CornerRadius::same(8))
+                            .corner_radius(CornerRadius::same(10))
                             .min_size(Vec2::new(90.0, 34.0)),
                     )
                     .clicked()
@@ -1613,7 +1970,7 @@ impl HubApp {
                     .add_enabled(
                         !busy,
                         egui::Button::new(RichText::new("Remove").color(bad()))
-                            .corner_radius(CornerRadius::same(8))
+                            .corner_radius(CornerRadius::same(10))
                             .min_size(Vec2::new(120.0, 34.0)),
                     )
                     .clicked()
@@ -1628,7 +1985,7 @@ impl HubApp {
                         egui::Button::new(
                             RichText::new(if status.pinned { "Unpin" } else { "Pin" }).color(text()),
                         )
-                        .corner_radius(CornerRadius::same(8))
+                        .corner_radius(CornerRadius::same(10))
                         .min_size(Vec2::new(90.0, 34.0)),
                     )
                     .clicked()
@@ -1659,7 +2016,7 @@ impl HubApp {
                             status.rollback_version.as_deref().unwrap_or("?")
                         ))
                         .color(text()))
-                        .corner_radius(CornerRadius::same(8))
+                        .corner_radius(CornerRadius::same(10))
                         .min_size(Vec2::new(140.0, 34.0)),
                     )
                     .clicked()
@@ -1681,7 +2038,7 @@ impl HubApp {
                     .add_enabled(
                         !busy,
                         egui::Button::new(RichText::new(label).color(text()))
-                            .corner_radius(CornerRadius::same(8))
+                            .corner_radius(CornerRadius::same(10))
                             .min_size(Vec2::new(130.0, 34.0)),
                     )
                     .clicked()
@@ -1730,11 +2087,7 @@ impl HubApp {
         let plan = status.plan.as_ref();
         let busy = self.busy.is_some();
         let mut activate: Option<String> = None;
-        let height = egui::Frame::new()
-            .fill(card())
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(14))
-            .stroke(Stroke::new(1.0, border()))
+        let height = glass_card_frame()
             .show(ui, |ui| {
                 let top = ui.cursor().min.y;
                 ui.set_min_width(ui.available_width());
@@ -1942,11 +2295,7 @@ impl HubApp {
                     result.checked_at,
                 )
             });
-        egui::Frame::new()
-            .fill(card())
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(Margin::same(14))
-            .stroke(Stroke::new(1.0, border()))
+        glass_card_frame()
             .show(ui, |ui| {
                 let top = ui.cursor().min.y;
                 ui.set_min_width(ui.available_width());
@@ -1972,7 +2321,11 @@ impl HubApp {
                 check_line(
                     ui,
                     true,
-                    "No root; installs only into ~/.local",
+                    if cfg!(target_os = "windows") {
+                        "No admin rights required; installs only into %LOCALAPPDATA%"
+                    } else {
+                        "No root required; installs only into ~/.local"
+                    },
                 );
 
                 if let Some(plan) = plan {
@@ -2073,12 +2426,12 @@ impl HubApp {
                     }
                     if ui
                         .add(egui::Button::new("Copy diagnostics").small())
-                        .on_hover_text("Copy app details, verification data and the recent log (no secrets)")
+                        .on_hover_text("Copy app details, verification data and the recent log (contains no secrets)")
                         .clicked()
                     {
                         let report = self.diagnostic_report(status);
                         ui.ctx().copy_text(report);
-                        self.toast("Diagnostic report copied.", true);
+                        self.toast("Diagnostic report copied to the clipboard.", true);
                     }
                 });
                 ui.cursor().min.y - top
@@ -2090,10 +2443,17 @@ impl HubApp {
         ui.heading("Settings");
         ui.label(
             RichText::new(if cfg!(target_os = "windows") {
-                "Configuration is stored in the user config directory."
+                "Configuration is stored at %APPDATA%\\artcraft-hub\\config.toml."
             } else {
-                "Configuration is stored in ~/.config/artcraft-hub/config.toml with mode 0600."
+                "Configuration is stored at ~/.config/artcraft-hub/config.toml (mode 0600)."
             })
+            .small()
+            .color(muted()),
+        );
+        ui.label(
+            RichText::new(
+                "ArtCraft Hub is an independent community project and is not affiliated with or endorsed by ArtCraft or Storytold.",
+            )
             .small()
             .color(muted()),
         );
@@ -2123,17 +2483,13 @@ impl HubApp {
                 let buckets = masonry_assign(&order, columns);
                 masonry_grid(ui, &buckets, |ui, tile| match tile {
                     SettingsCard::VirusTotal => {
-                        egui::Frame::new()
-                            .fill(card())
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(12))
-                            .stroke(Stroke::new(1.0, border()))
+                        glass_card_frame().inner_margin(Margin::same(12))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.label(RichText::new("VirusTotal").strong().color(text()));
                                 ui.label(
                                     RichText::new(
-                                        "Public API: 4 requests per minute, 500 per day.",
+                                        "The public API allows 4 requests per minute and 500 per day.",
                                     )
                                     .small()
                                     .color(muted()),
@@ -2145,6 +2501,7 @@ impl HubApp {
                                         egui::TextEdit::singleline(&mut self.settings.vt_key)
                                             .password(true)
                                             .hint_text("VirusTotal API key")
+                                            .frame(input_frame())
                                             .desired_width(edit_width),
                                     );
                                     if ui.button("Create key").clicked() {
@@ -2154,17 +2511,13 @@ impl HubApp {
                             });
                     }
                     SettingsCard::GitHub => {
-                        egui::Frame::new()
-                            .fill(card())
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(12))
-                            .stroke(Stroke::new(1.0, border()))
+                        glass_card_frame().inner_margin(Margin::same(12))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.label(RichText::new("GitHub").strong().color(text()));
                                 ui.label(
                                     RichText::new(
-                                        "Optional. Raises the API limit from 60 to 5,000 req/h.",
+                                        "Optional. Raises the API limit from 60 to 5,000 requests per hour.",
                                     )
                                     .small()
                                     .color(muted()),
@@ -2175,16 +2528,13 @@ impl HubApp {
                                     egui::TextEdit::singleline(&mut self.settings.github_token)
                                         .password(true)
                                         .hint_text("GitHub token (optional)")
+                                        .frame(input_frame())
                                         .desired_width(width),
                                 );
                             });
                     }
                     SettingsCard::Behaviour => {
-                        egui::Frame::new()
-                            .fill(card())
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(12))
-                            .stroke(Stroke::new(1.0, border()))
+                        glass_card_frame().inner_margin(Margin::same(12))
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.label(RichText::new("Behaviour").strong().color(text()));
@@ -2226,10 +2576,11 @@ impl HubApp {
                     }
                     SettingsCard::Advanced => {
                         egui::Frame::new()
-                            .fill(Color32::from_rgb(46, 35, 20))
-                            .corner_radius(CornerRadius::same(10))
+                            .fill(tinted_glass(warn(), 0.10, 205))
+                            .corner_radius(CornerRadius::same(16))
                             .inner_margin(Margin::same(12))
-                            .stroke(Stroke::new(1.0, warn().linear_multiply(0.5)))
+                            .stroke(Stroke::new(1.0, with_alpha(warn(), 110)))
+                            .shadow(card_shadow())
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.label(RichText::new("Advanced").strong().color(warn()));
@@ -2251,9 +2602,10 @@ impl HubApp {
                 ui.horizontal(|ui| {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Save").strong().color(Color32::BLACK))
-                                .fill(accent())
-                                .corner_radius(CornerRadius::same(8))
+                            egui::Button::new(RichText::new("Save").strong().color(on_accent()))
+                                .fill(primary_fill())
+                                .stroke(primary_stroke())
+                                .corner_radius(CornerRadius::same(10))
                                 .min_size(Vec2::new(130.0, 34.0)),
                         )
                         .clicked()
@@ -2313,10 +2665,11 @@ impl HubApp {
             .open(&mut open)
             .frame(
                 egui::Frame::new()
-                    .fill(panel())
-                    .corner_radius(CornerRadius::same(12))
+                    .fill(window_bg())
+                    .corner_radius(CornerRadius::same(16))
                     .inner_margin(Margin::same(18))
-                    .stroke(Stroke::new(1.0, border())),
+                    .stroke(Stroke::new(1.0, border()))
+                    .shadow(card_shadow()),
             )
             .show(ctx, |ui| {
                 ui.label(
@@ -2328,7 +2681,7 @@ impl HubApp {
                     .color(text()),
                 );
                 ui.label(
-                    RichText::new("Every update is re-checked via SHA-256 and VirusTotal.")
+                    RichText::new("Every update is verified with SHA-256 and VirusTotal.")
                         .small()
                         .color(muted()),
                 );
@@ -2369,7 +2722,7 @@ impl HubApp {
                             self.update_selection.insert(status.id.clone(), true);
                         }
                     }
-                    if ui.button("None").clicked() {
+                    if ui.button("Select none").clicked() {
                         for status in &updates {
                             self.update_selection.insert(status.id.clone(), false);
                         }
@@ -2395,10 +2748,11 @@ impl HubApp {
                                         selected.len()
                                     ))
                                     .strong()
-                                    .color(Color32::BLACK),
+                                    .color(on_accent()),
                                 )
-                                .fill(accent())
-                                .corner_radius(CornerRadius::same(8)),
+                                .fill(primary_fill())
+                                .stroke(primary_stroke())
+                                .corner_radius(CornerRadius::same(10)),
                             )
                             .clicked()
                         {
@@ -2438,8 +2792,9 @@ impl HubApp {
                     if ui
                         .add(
                             egui::Button::new(RichText::new("Remove").color(Color32::WHITE))
-                                .fill(bad().linear_multiply(0.8))
-                                .corner_radius(CornerRadius::same(8)),
+                                .fill(with_alpha(bad(), 220))
+                                .stroke(Stroke::new(1.0, with_alpha(bad(), 240)))
+                                .corner_radius(CornerRadius::same(10)),
                         )
                         .clicked()
                     {
@@ -2499,10 +2854,11 @@ impl HubApp {
             .min_size([window::LOG_MIN_WIDTH, window::LOG_MIN_HEIGHT])
             .frame(
                 egui::Frame::new()
-                    .fill(panel())
-                    .corner_radius(CornerRadius::same(12))
+                    .fill(window_bg())
+                    .corner_radius(CornerRadius::same(16))
                     .inner_margin(Margin::same(14))
-                    .stroke(Stroke::new(1.0, border())),
+                    .stroke(Stroke::new(1.0, border()))
+                    .shadow(card_shadow()),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -2590,16 +2946,17 @@ impl HubApp {
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(if ok {
-                        Color32::from_rgb(24, 52, 38)
+                        tinted_glass(palette().ok, 0.20, 232)
                     } else {
-                        Color32::from_rgb(58, 30, 34)
+                        tinted_glass(bad(), 0.20, 232)
                     })
-                    .corner_radius(CornerRadius::same(8))
+                    .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::symmetric(16, 10))
                     .stroke(Stroke::new(
                         1.0,
-                        if ok { palette().ok.linear_multiply(0.6) } else { palette().bad.linear_multiply(0.6) },
+                        with_alpha(if ok { palette().ok } else { palette().bad }, 120),
                     ))
+                    .shadow(soft_shadow())
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(truncate(&text, 160))
@@ -2625,7 +2982,10 @@ impl HubApp {
 
 impl eframe::App for HubApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        paint_backdrop(ui.painter(), ui.max_rect());
         let ctx = ui.ctx().clone();
+        self.window_focused
+            .store(ctx.input(|i| i.focused), Ordering::Relaxed);
         self.drain(&ctx);
 
         // Geometry reported by the Hyprland helper (Wayland has no native
@@ -2831,7 +3191,7 @@ fn row(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
 }
 
 /// Gap between cards, both horizontally and vertically.
-const CARD_GAP: f32 = 12.0;
+const CARD_GAP: f32 = 14.0;
 
 #[derive(Clone, Copy)]
 enum SettingsCard {
@@ -2921,16 +3281,29 @@ fn masonry_grid<T: Copy>(
 fn nav_tab(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(88.0, 32.0), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+    });
     let painter = ui.painter();
     if active {
-        painter.rect_filled(rect, CornerRadius::same(8), accent());
+        painter.rect_filled(rect, CornerRadius::same(10), palette().tab_active);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0, border()),
+            egui::StrokeKind::Inside,
+        );
     } else if response.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(8), card_hover());
+        painter.rect_filled(rect, CornerRadius::same(10), card_hover());
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0, border()),
+            egui::StrokeKind::Inside,
+        );
     }
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let color = if active {
-        Color32::BLACK
-    } else if response.hovered() {
+    let color = if active || response.hovered() {
         text()
     } else {
         muted()
@@ -2942,6 +3315,14 @@ fn nav_tab(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
         font,
         color,
     );
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(2.0, accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
     response.clicked()
 }
 
@@ -2953,13 +3334,28 @@ fn filter_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     let size = Vec2::new(measure.size().x + 18.0, 26.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+    });
     let painter = ui.painter();
     let (fill, text_color, stroke) = if active {
-        (accent(), Color32::BLACK, Stroke::NONE)
+        (
+            palette().chip_active,
+            accent(),
+            Stroke::new(1.0, with_alpha(accent(), 140)),
+        )
     } else if response.hovered() {
-        (card_hover(), text(), Stroke::new(1.0, border()))
+        (
+            palette().chip_hover,
+            text(),
+            Stroke::new(1.0, border()),
+        )
     } else {
-        (card(), text(), Stroke::new(1.0, border()))
+        (
+            palette().chip,
+            muted(),
+            Stroke::new(1.0, border()),
+        )
     };
     painter.rect_filled(rect, CornerRadius::same(13), fill);
     if stroke != Stroke::NONE {
@@ -2967,6 +3363,14 @@ fn filter_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     }
     let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(12.0), text_color);
     painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(13),
+            Stroke::new(2.0, accent()),
+            egui::StrokeKind::Inside,
+        );
+    }
     response.clicked()
 }
 
@@ -2996,8 +3400,8 @@ fn status_pill(status: &AppStatus) -> (&'static str, Color32) {
 }
 
 fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
-    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 32);
-    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 140);
+    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 40);
+    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 112);
     egui::Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(20))
@@ -3010,8 +3414,8 @@ fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
 
 /// Small pill used for channel markers next to names/versions.
 fn mini_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
-    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28);
-    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 130);
+    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 36);
+    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 108);
     egui::Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(12))
@@ -3304,12 +3708,13 @@ fn status_glyph(ui: &mut egui::Ui, ok: bool) {
     let painter = ui.painter_at(rect);
     let color = if ok { palette().ok } else { palette().bad };
     let c = rect.center();
+    painter.circle_filled(c, 7.0, with_alpha(color, 44));
     if ok {
-        painter.line_segment([c + Vec2::new(-5.0, 1.0), c + Vec2::new(-1.5, 5.0)], Stroke::new(2.0, color));
-        painter.line_segment([c + Vec2::new(-1.5, 5.0), c + Vec2::new(5.0, -4.0)], Stroke::new(2.0, color));
+        painter.line_segment([c + Vec2::new(-4.0, 0.5), c + Vec2::new(-1.2, 3.5)], Stroke::new(1.8, color));
+        painter.line_segment([c + Vec2::new(-1.2, 3.5), c + Vec2::new(4.2, -3.0)], Stroke::new(1.8, color));
     } else {
-        painter.line_segment([c + Vec2::new(-4.0, -4.0), c + Vec2::new(4.0, 4.0)], Stroke::new(2.0, color));
-        painter.line_segment([c + Vec2::new(-4.0, 4.0), c + Vec2::new(4.0, -4.0)], Stroke::new(2.0, color));
+        painter.line_segment([c + Vec2::new(-3.4, -3.4), c + Vec2::new(3.4, 3.4)], Stroke::new(1.8, color));
+        painter.line_segment([c + Vec2::new(-3.4, 3.4), c + Vec2::new(3.4, -3.4)], Stroke::new(1.8, color));
     }
 }
 
@@ -3326,7 +3731,7 @@ fn side_status(status: &AppStatus) -> (String, Color32) {
     if status.pinned {
         return (
             format!(
-                "Pinned - {}",
+                "Pinned to {}",
                 status.pinned_tag.as_deref().unwrap_or("?")
             ),
             accent(),
@@ -3347,14 +3752,14 @@ fn side_status(status: &AppStatus) -> (String, Color32) {
     if status.update_available {
         (
             format!(
-                "Update {} -> {}{beta_suffix}",
+                "Update {} to {}{beta_suffix}",
                 status.installed_version.as_deref().unwrap_or("?"),
                 status.latest_version.as_deref().unwrap_or("?")
             ),
             warn(),
         )
     } else if let Some(version) = &status.installed_version {
-        (format!("Installed - {version}{beta_suffix}"), ok())
+        (format!("Installed {version}{beta_suffix}"), ok())
     } else if let Some(error) = &status.error {
         if error.contains("No release") {
             ("No release yet".into(), muted())
@@ -3362,7 +3767,7 @@ fn side_status(status: &AppStatus) -> (String, Color32) {
             ("Check failed".into(), muted())
         }
     } else if let Some(latest) = &status.latest_version {
-        (format!("Not installed - {latest}{beta_suffix}"), muted())
+        (format!("Not installed · {latest}{beta_suffix}"), muted())
     } else {
         ("Unknown".into(), muted())
     }
@@ -3587,5 +3992,43 @@ mod tests {
         let icon = icon_color_image(&source, 23);
         assert_eq!(icon.size, [23, 23]);
         assert!(icon.pixels.iter().all(|p| p.a() == 255));
+    }
+
+    #[test]
+    fn glass_palette_stays_legible_for_dark_and_light_themes() {
+        let contrast = |a: Color32, b: Color32| {
+            let la = relative_luminance([a.r(), a.g(), a.b()]);
+            let lb = relative_luminance([b.r(), b.g(), b.b()]);
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        };
+
+        let dark = Palette::from_theme(&Theme::default());
+        assert!(dark.dark);
+        assert!(contrast(dark.on_accent, dark.accent) >= 4.5);
+        for surface in [dark.panel, dark.card, dark.row, dark.input, dark.primary] {
+            assert!(surface.a() < 255, "glass surface should be translucent");
+        }
+
+        let light_theme = Theme::from_toml(
+            "mode = \"light\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\naccent = \"#8839ef\"\ndark_background = \"#e6e9ef\"\nlighter_background = \"#ffffff\"\ngreen = \"#40a02b\"\nyellow = \"#fe640b\"\nred = \"#d20f39\"\n",
+            Some("catppuccin-latte".into()),
+        );
+        let light = Palette::from_theme(&light_theme);
+        assert!(!light.dark);
+        assert!(contrast(light.on_accent, light.accent) >= 4.5);
+        let [cr, cg, cb, ca] = light.card.to_srgba_unmultiplied();
+        let card_over_bg = mix_color(light.bg, Color32::from_rgb(cr, cg, cb), ca as f32 / 255.0);
+        assert!(contrast(light.text, card_over_bg) >= 7.0);
+
+        // Bright and dark accents both pick the higher-contrast label colour.
+        for accent in ["#40d0b4", "#8839ef", "#facc15", "#1e3a8a"] {
+            let theme =
+                Theme::from_toml(&format!("mode = \"dark\"\naccent = \"{accent}\"\n"), None);
+            let palette = Palette::from_theme(&theme);
+            assert!(
+                contrast(palette.on_accent, palette.accent) >= 4.5,
+                "accent {accent} has too little button-label contrast"
+            );
+        }
     }
 }

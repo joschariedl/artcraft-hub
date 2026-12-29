@@ -7,8 +7,6 @@
 //!
 //! Every URL and file name below is treated as untrusted input.
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -118,9 +116,9 @@ impl Sums {
 
 /// The latest release of `app`, from GitHub with a feed fallback.
 pub fn latest(app: &AppDef, cfg: &Config) -> Result<Release> {
-    let agent = net::agent(Duration::from_secs(45));
+    let agent = net::github_agent();
     let attempts = cfg.network_attempts();
-    let from_api = match fetch_github_meta(&agent, app, cfg, None, None, attempts) {
+    let from_api = match fetch_github_meta(agent, app, cfg, None, None, attempts) {
         Ok(GithubMeta::Release { release, .. }) => Ok(*release),
         // Without validators the server cannot answer 304, but treat it as a
         // failed lookup rather than panicking.
@@ -129,7 +127,7 @@ pub fn latest(app: &AppDef, cfg: &Config) -> Result<Release> {
     };
     match from_api {
         Ok(release) => Ok(release),
-        Err(api_error) => match fetch_feed(&agent, app, Some(cfg.include_beta_releases), attempts) {
+        Err(api_error) => match fetch_feed(agent, app, Some(cfg.include_beta_releases), attempts) {
             Ok(release) => Ok(release),
             Err(feed_error) => Err(match api_error {
                 // Rate limiting is the actionable cause; the feed often lacks
@@ -156,10 +154,10 @@ pub fn resolve_conditional(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> Result<ResolveOutcome> {
-    let agent = net::agent(Duration::from_secs(45));
+    let agent = net::github_agent();
     let attempts = cfg.network_attempts();
 
-    match fetch_github_meta(&agent, app, cfg, etag, last_modified, attempts) {
+    match fetch_github_meta(agent, app, cfg, etag, last_modified, attempts) {
         Ok(GithubMeta::NotModified) => {
             let Some(cached) = cached_plan else {
                 // We sent no validators (or the server ignored them); retry
@@ -180,7 +178,7 @@ pub fn resolve_conditional(
         }) => {
             let plan = match cached_plan.filter(|plan| plan.tag == release.tag) {
                 Some(cached) => cached.clone(),
-                None => plan_from_release_with_agent(&agent, app, &release, cfg, attempts)?,
+                None => plan_from_release_with_agent(agent, app, &release, cfg, attempts)?,
             };
             Ok(ResolveOutcome {
                 plan,
@@ -189,11 +187,11 @@ pub fn resolve_conditional(
                 not_modified: false,
             })
         }
-        Err(api_error) => match fetch_feed(&agent, app, Some(cfg.include_beta_releases), attempts) {
+        Err(api_error) => match fetch_feed(agent, app, Some(cfg.include_beta_releases), attempts) {
             Ok(release) => {
                 let plan = match cached_plan.filter(|plan| plan.tag == release.tag) {
                     Some(cached) => cached.clone(),
-                    None => plan_from_release_with_agent(&agent, app, &release, cfg, attempts)?,
+                    None => plan_from_release_with_agent(agent, app, &release, cfg, attempts)?,
                 };
                 Ok(ResolveOutcome {
                     plan,
@@ -216,7 +214,7 @@ pub fn resolve_tag(app: &AppDef, tag: &str, cfg: &Config) -> Result<ReleasePlan>
     if !valid_tag(tag) {
         return Err(Error::InvalidUrl(format!("invalid release tag {tag:?}")));
     }
-    let agent = net::agent(Duration::from_secs(45));
+    let agent = net::github_agent();
     let attempts = cfg.network_attempts();
     let url = format!("{GITHUB_API}/repos/{}/releases/tags/{tag}", app.repo);
     let token = cfg.github_token().unwrap_or_default();
@@ -227,22 +225,22 @@ pub fn resolve_tag(app: &AppDef, tag: &str, cfg: &Config) -> Result<ReleasePlan>
     if !token.is_empty() {
         headers.push(("Authorization", &token));
     }
-    let reply = net::get_retry(&agent, &url, &headers, MAX_JSON, attempts)?;
+    let reply = net::get_retry(agent, &url, &headers, MAX_JSON, attempts)?;
     match reply.status {
         200 => {
             let release = parse_github_release(&reply.body_text(), app.repo)?;
             if release.tag != tag {
                 return Err(Error::NoRelease(format!("{} {tag}", app.name)));
             }
-            plan_from_release_with_agent(&agent, app, &release, cfg, attempts)
+            plan_from_release_with_agent(agent, app, &release, cfg, attempts)
         }
         403 | 429 => {
             // The feed only mirrors the latest release, but that is still
             // better than failing for the most common explicit version.
             // An explicitly requested tag is not channel-filtered.
-            match fetch_feed(&agent, app, None, attempts) {
+            match fetch_feed(agent, app, None, attempts) {
                 Ok(release) if release.tag == tag => {
-                    plan_from_release_with_agent(&agent, app, &release, cfg, attempts)
+                    plan_from_release_with_agent(agent, app, &release, cfg, attempts)
                 }
                 _ => Err(Error::RateLimited),
             }
@@ -257,8 +255,8 @@ pub fn resolve_tag(app: &AppDef, tag: &str, cfg: &Config) -> Result<ReleasePlan>
 
 /// Fetches `SHA256SUMS.txt` on top of an already known release.
 pub fn plan_from_release(app: &AppDef, release: &Release, cfg: &Config) -> Result<ReleasePlan> {
-    let agent = net::agent(Duration::from_secs(45));
-    plan_from_release_with_agent(&agent, app, release, cfg, cfg.network_attempts())
+    let agent = net::github_agent();
+    plan_from_release_with_agent(agent, app, release, cfg, cfg.network_attempts())
 }
 
 fn plan_from_release_with_agent(
