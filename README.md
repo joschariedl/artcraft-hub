@@ -270,14 +270,21 @@ The UI shows all 16 supported apps with icon, installed version and the latest a
   startup guard keeps transient launch/DPI/maximize sizes from being saved.
 - **Log window** – floating log with **Copy** and **Clear**; drag/resize it and it reopens where
   you put it.
+- **Frosted Glass UI** – a translucent glass design system: a deep gradient backdrop with soft
+  accent glows shows through every semi-transparent panel and card. Cards use 16 px rounded
+  corners, hairline glass borders and soft deep shadows; buttons, chips, badges, tabs and input
+  fields use layered translucent fills with accent-tinted active states, and the selected app row
+  gets an accent bar. The design is built entirely from the active Omarchy theme tokens, so it
+  follows light and dark Omarchy themes automatically.
 - **Responsive layout** – Info and Security are equal-height boxes side by side with full-width
   Release notes below; Settings cards flow into a responsive 1–4 column masonry grid. Every box
-  has the same 12 px gap and symmetric inner padding.
+  has the same 14 px gap and symmetric inner padding.
 - **Filters & search** – filter chips with live counts, search box, keyboard shortcuts (`F5` or
   `Ctrl+R` refresh, `Ctrl+F` search, `Ctrl+U` updates, `Ctrl+L` log, `Ctrl+,` settings,
   `1`–`4` filters, `Esc` close dialogs).
 - **Theme** – follows the active Omarchy theme automatically on Linux and applies changes
-  immediately when saved.
+  immediately when saved (the frosted-glass surfaces, contrast-safe primary-button text and
+  backdrop glows are all derived from the live theme colours).
 
 ### CLI (Linux)
 

@@ -157,9 +157,10 @@ Native GUI. eframe 0.37 + egui 0.37.
   - **Responsive layout:** Info + Security equal-height two-column row (`detail_row_height`
     from measured natural heights, stacked under 640 px) + full-width Release notes below.
     Settings uses `masonry_columns` / `masonry_assign` / `masonry_grid` (1–4 equal-width
-    columns, shortest-column-first). `CARD_GAP = 12.0`; `card_columns` sets column gap,
+    columns, shortest-column-first). `CARD_GAP = 14.0`; `card_columns` sets column gap,
     `card_gap` tops up vertical spacing; symmetric `Margin::same(14)` detail / `same(12)`
-    settings.
+    settings. Detail and settings boxes use `glass_card_frame()` (16 px radius, translucent
+    fill, hairline border, soft deep shadow).
   - **Versions & channels:** Info card lists every on-disk version with Use & pin
     (`spawn_rollback(id, Some(version))`); Stable/Beta/Pre-release badges in header, sidebar
     (` · beta`), update dialog, version list and info rows.
@@ -175,8 +176,19 @@ Native GUI. eframe 0.37 + egui 0.37.
     recent log).
   - **Startup errors:** `show_startup_error()` opens a native `MessageBoxW` on Windows when
     `run_native` fails (e.g. no Direct3D 12 adapter); prints to stderr elsewhere.
-  - **Theme:** pill tabs, filter chips with live counts, `apply_visuals` + `RwLock` palette for
-    live theme reload after saving settings; `RwLock` palette in `OnceLock`.
+  - **Frosted Glass UI:** `Palette::from_theme` derives translucent glass tokens from the active
+    Omarchy theme (panel/card/row/border/input/chip/tab/button/primary washes, glass shadows,
+    contrast-safe `on_accent`). `paint_backdrop()` draws a full-window gradient mesh with accent
+    and cool-blue radial glows behind the panels; central panel fill is transparent and panels
+    use translucent fills. `glass_card_frame()` = 16 px radius + hairline border + `card_shadow()`;
+    `input_frame()` styles text fields; `nav_tab` uses a neutral glass pill; `filter_chip` uses
+    accent-tinted glass when active; selected sidebar rows use a translucent accent fill, accent
+    border and a 3 px accent bar; `status_badge`/`mini_badge`, warning banner, Advanced settings
+    card and toast use tinted glass; `apply_visuals` maps all widget states + floating scroll
+    bars, and `window_bg()` styles dialogs with the same glass language. Light Omarchy themes
+    stay readable via theme-derived blends instead of hard-coded whites.
+  - **Theme:** live reload after saving settings; `RwLock` palette in `OnceLock` (`set_palette`,
+    `apply_visuals`).
   - **Keyboard:** F5/Ctrl+R refresh, Ctrl+F search, Ctrl+U updates, Ctrl+L log, Ctrl+, settings,
     1–4 filters, Esc closes dialogs. Ctrl shortcuts read modifiers from key events.
   - **Fonts:** bundled egui fonts lack `●`/`→`; use painter glyphs (`update_glyph`,
