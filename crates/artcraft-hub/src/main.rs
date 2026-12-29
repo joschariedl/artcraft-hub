@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 //! ArtCraft Hub – a native installer/updater for the Craft Apps.
 //!
 //! No web view, no Electron: egui/eframe render the whole UI. Every install is
@@ -2088,9 +2089,11 @@ impl HubApp {
     fn settings_view(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");
         ui.label(
-            RichText::new(
-                "Configuration is stored in ~/.config/artcraft-hub/config.toml with mode 0600.",
-            )
+            RichText::new(if cfg!(target_os = "windows") {
+                "Configuration is stored in the user config directory."
+            } else {
+                "Configuration is stored in ~/.config/artcraft-hub/config.toml with mode 0600."
+            })
             .small()
             .color(muted()),
         );
@@ -2187,7 +2190,14 @@ impl HubApp {
                                 ui.label(RichText::new("Behaviour").strong().color(text()));
                                 ui.checkbox(&mut self.settings.require_sums, "Require SHA256SUMS.txt");
                                 ui.checkbox(&mut self.settings.install_1024, "Install 1024 px icon");
-                                ui.checkbox(&mut self.settings.follow_omarchy_theme, "Follow Omarchy theme");
+                                ui.checkbox(
+                                    &mut self.settings.follow_omarchy_theme,
+                                    if cfg!(target_os = "windows") {
+                                        "Follow theme"
+                                    } else {
+                                        "Follow Omarchy theme"
+                                    },
+                                );
                                 ui.checkbox(&mut self.settings.include_beta_releases, "Beta channel");
                                 ui.label(
                                     RichText::new(

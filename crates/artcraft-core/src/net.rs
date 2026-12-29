@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 pub const USER_AGENT: &str = concat!(
     "ArtCraftHub/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/derfleischmann/artcraft-hub)"
+    " (+https://github.com/joschariedl/artcraft-hub)"
 );
 
 /// A bounded HTTP answer.

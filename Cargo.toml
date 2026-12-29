@@ -12,11 +12,10 @@ edition = "2021"
 rust-version = "1.85"
 license = "MIT"
 authors = ["Joscha Riedl"]
-repository = "https://github.com/derfleischmann/artcraft-hub"
+repository = "https://github.com/joschariedl/artcraft-hub"
 
 [workspace.dependencies]
 artcraft-core = { path = "crates/artcraft-core" }
-anyhow = "1.0"
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive"] }
 clap_complete = "4.6"
@@ -35,6 +34,15 @@ tempfile = "3.27"
 thiserror = "2.0"
 toml = "1.1"
 ureq = { version = "3.5", features = ["json"] }
+
+# Windows 11 mixed-DPI fix: winit 0.30.13 replaces Windows' suggested
+# WM_DPICHANGED rectangle during a live drag, so dragging the window between
+# monitors with different display scales makes it balloon. This is the single
+# backport commit b357a332 on top of v0.30.13 (rust-windowing/winit#4341),
+# from the Storytold fork. Remove once eframe depends on a winit release with
+# the fix.
+[patch.crates-io]
+winit = { git = "https://github.com/storytold/winit.git", rev = "b357a3328792acc8e409d421c07c37ac0192fd08" }
 
 [profile.release]
 lto = "thin"

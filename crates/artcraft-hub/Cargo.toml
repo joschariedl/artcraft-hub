@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "artcraft-hub"
@@ -11,8 +13,21 @@ path = "src/main.rs"
 
 [dependencies]
 artcraft-core.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11", "clipboard"] }
 egui = "0.37"
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winres = "0.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Windows renders with wgpu on Direct3D 12 only (configured in main.rs).
+# wgpu_no_default_features + the direct wgpu feature flags keep the build
+# free of the Vulkan/GLES backends; `dx12` + `wgsl` is all the hub needs.
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "clipboard", "wgpu_no_default_features"] }
+wgpu = { version = "30.0", default-features = false, features = ["dx12", "wgsl"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "clipboard", "glow", "wayland", "x11"] }

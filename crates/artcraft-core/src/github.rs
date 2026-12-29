@@ -428,6 +428,34 @@ pub fn parse_sha256sums(text: &str) -> Vec<(String, String)> {
 
 /// Picks the `linux-<arch>.tar.gz` asset for `app`.
 pub fn select_asset<'a>(app: &AppDef, release: &'a Release) -> Result<&'a Asset> {
+    #[cfg(target_os = "windows")]
+    {
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "x64",
+            "aarch64" => "arm64",
+            "x86" => "x86",
+            other => other,
+        };
+        let mut stems = vec![app.id];
+        stems.extend(app.stems.iter().copied());
+        let candidates = [
+            format!("-windows-{arch}-portable.zip"),
+            format!("-windows-{arch}.msi"),
+        ];
+        for stem in &stems {
+            for cand in &candidates {
+                let expected = format!("{stem}-{}{}", release.version, cand);
+                if let Some(asset) = release
+                    .assets
+                    .iter()
+                    .find(|a| a.name == expected && valid_download_url(&a.url, app.repo, &release.tag, &a.name))
+                {
+                    return Ok(asset);
+                }
+            }
+        }
+    }
+
     let arch = release_arch();
     let suffix = format!("-linux-{arch}.tar.gz");
     let mut stems = vec![app.id];
