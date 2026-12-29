@@ -25,22 +25,32 @@ impl Paths {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let config = dirs::config_dir().unwrap_or_else(|| home.join(".config"));
         let data = dirs::data_dir().unwrap_or_else(|| home.join(".local/share"));
+        let local_data = dirs::data_local_dir().unwrap_or_else(|| data.clone());
         let cache = dirs::cache_dir().unwrap_or_else(|| home.join(".cache"));
-        let state = dirs::state_dir().unwrap_or_else(|| home.join(".local/state"));
-        let local = home.join(".local");
+        let state = dirs::state_dir().unwrap_or_else(|| local_data.join("artcraft-hub/state"));
+        #[cfg(target_os = "windows")]
+        let (install_root, bin_dir, applications_dir) = {
+            let root = local_data.join("ArtCraft");
+            (root.clone(), root.join("bin"), data.join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("ArtCraft"))
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (install_root, bin_dir, applications_dir) = {
+            let local = home.join(".local");
+            (local.join("opt/artcraft"), local.join("bin"), data.join("applications"))
+        };
 
         Self {
             config_dir: config.join("artcraft-hub"),
             state_dir: state.join("artcraft-hub"),
             cache_dir: cache.join("artcraft-hub"),
             data_dir: data.clone(),
-            install_root: local.join("opt/artcraft"),
-            bin_dir: local.join("bin"),
-            applications_dir: data.join("applications"),
+            install_root,
+            bin_dir,
+            applications_dir: applications_dir.clone(),
             icons_dir: data.join("icons"),
             mime_dir: data.join("mime"),
             metainfo_dir: data.join("metainfo"),
-            desktop_dir: data.join("applications"),
+            desktop_dir: applications_dir,
         }
     }
 
@@ -101,7 +111,14 @@ impl Paths {
     }
 
     pub fn desktop_file(&self, bundle: &str) -> PathBuf {
-        self.desktop_dir.join(format!("{bundle}.desktop"))
+        #[cfg(target_os = "windows")]
+        {
+            self.desktop_dir.join(format!("{bundle}.lnk"))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.desktop_dir.join(format!("{bundle}.desktop"))
+        }
     }
 
     /// Where the Omarchy bar plugin lives (`~/.config/omarchy/plugins/<id>`).

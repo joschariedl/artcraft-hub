@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -138,12 +139,11 @@ impl Config {
                 .create(true)
                 .truncate(true)
                 .write(true)
-                .mode(0o600)
                 .open(&tmp)?;
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
         }
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)] fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
         fs::rename(&tmp, &path)?;
         Ok(())
     }
@@ -229,12 +229,11 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
             .create(true)
             .truncate(true)
             .write(true)
-            .mode(0o600)
             .open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+    #[cfg(unix)] fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
     fs::rename(&tmp, path)?;
     Ok(())
 }

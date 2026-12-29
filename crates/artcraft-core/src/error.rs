@@ -44,6 +44,9 @@ pub enum Error {
     #[error("Another ArtCraft operation is already running. Please wait for it to finish.")]
     Busy,
 
+    #[error("Operation cancelled.")]
+    Cancelled,
+
     #[error("A GPG signature is required, but release {0} does not publish one.")]
     SignatureRequired(String),
 

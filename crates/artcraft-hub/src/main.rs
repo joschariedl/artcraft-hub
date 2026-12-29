@@ -1,10 +1,11 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 //! ArtCraft Hub – a native installer/updater for the Craft Apps.
 //!
 //! No web view, no Electron: egui/eframe render the whole UI. Every install is
 //! verified against the release's `SHA256SUMS.txt` and VirusTotal before a
 //! single byte is extracted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::RwLock;
@@ -20,7 +21,7 @@ use artcraft_core::catalog::{self};
 use artcraft_core::config::Config;
 use artcraft_core::ops::{self, AppStatus};
 use artcraft_core::paths::Paths;
-use artcraft_core::progress::Progress;
+use artcraft_core::progress::{CancelToken, Progress};
 use artcraft_core::vt::{self, VtCache};
 
 use artcraft_core::theme::Theme;
@@ -170,15 +171,69 @@ fn main() -> eframe::Result<()> {
         viewport = viewport.with_maximized(true);
     }
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         ..Default::default()
     };
-    eframe::run_native(
+    #[cfg(target_os = "windows")]
+    {
+        // Windows: wgpu on Direct3D 12 with a low-latency swapchain. The DX12
+        // swapchain is a flip-model waitable-object swapchain; `LOW_LATENCY`
+        // asks for AutoVsync plus desired_maximum_frame_latency = 1, so wgpu
+        // calls SetMaximumFrameLatency(1) on it.
+        options.renderer = eframe::Renderer::Wgpu;
+        let mut wgpu = eframe::WgpuConfiguration::default();
+        wgpu.surface = eframe::SurfaceConfig::LOW_LATENCY;
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(ref mut setup) = wgpu.wgpu_setup {
+            setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+        }
+        options.wgpu_options = wgpu;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // Linux keeps the glow/OpenGL backend.
+        options.renderer = eframe::Renderer::Glow;
+    }
+    let result = eframe::run_native(
         "artcraft-hub",
         options,
         Box::new(move |cc| Ok(Box::new(HubApp::new(cc, paths, geometry)))),
-    )
+    );
+    if let Err(error) = &result {
+        #[allow(unused_mut)]
+        let mut message = format!("ArtCraft Hub could not start.\n\n{error}");
+        #[cfg(target_os = "windows")]
+        message.push_str(
+            "\n\nThe Windows build renders with wgpu on Direct3D 12.\nMake sure a Direct3D 12 capable GPU and an up-to-date graphics driver are available.",
+        );
+        show_startup_error(&message);
+    }
+    result
+}
+
+/// Surfaces a startup failure even though the Windows build has no console.
+fn show_startup_error(message: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let title: Vec<u16> = "ArtCraft Hub"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let body: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                body.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        eprintln!("{message}");
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -235,6 +290,7 @@ enum Busy {
     Install(String),
     InstallAll,
     Upgrade,
+    RetryFailed,
 }
 
 impl Busy {
@@ -244,14 +300,40 @@ impl Busy {
             Busy::Install(name) => format!("Installing {name} …"),
             Busy::InstallAll => "Installing apps …".into(),
             Busy::Upgrade => "Updating apps …".into(),
+            Busy::RetryFailed => "Retrying failed apps …".into(),
         }
     }
+
+    fn can_cancel(&self) -> bool {
+        matches!(
+            self,
+            Busy::Install(_) | Busy::InstallAll | Busy::Upgrade | Busy::RetryFailed
+        )
+    }
+}
+
+struct BatchInfo {
+    verb: String,
+    index: usize,
+    total: usize,
+    name: String,
 }
 
 enum Msg {
     Status(Vec<AppStatus>),
     Progress(Progress),
-    Done { text: String, ok: bool },
+    Batch {
+        verb: String,
+        index: usize,
+        total: usize,
+        name: String,
+    },
+    Done {
+        text: String,
+        ok: bool,
+        failed: Vec<String>,
+        cancelled: bool,
+    },
 }
 
 struct SettingsDraft {
@@ -353,6 +435,12 @@ struct HubApp {
     last_title: String,
     detail_row_height: f32,
     opened_at: Instant,
+    cancel: Option<CancelToken>,
+    batch: Option<BatchInfo>,
+    retry_ids: Vec<String>,
+    next_check_at: Instant,
+    update_ids_seen: HashSet<String>,
+    statuses_seen: bool,
 }
 
 impl HubApp {
@@ -369,6 +457,7 @@ impl HubApp {
         let (tx, rx) = channel();
         let hypr_rx = window::spawn_monitor(&geometry, &cc.egui_ctx);
         let filter = Filter::from_key(geometry.filter.as_deref());
+        let next_check_at = Instant::now() + check_interval(&cfg);
 
         Self {
             settings: SettingsDraft::from_config(&cfg),
@@ -402,6 +491,12 @@ impl HubApp {
             last_title: String::new(),
             detail_row_height: 0.0,
             opened_at: Instant::now(),
+            cancel: None,
+            batch: None,
+            retry_ids: Vec::new(),
+            next_check_at,
+            update_ids_seen: HashSet::new(),
+            statuses_seen: false,
         }
     }
 
@@ -477,6 +572,19 @@ impl HubApp {
         }
     }
 
+    fn busy_text(&self) -> String {
+        if let Some(batch) = &self.batch {
+            format!(
+                "{} {} ({}/{}) …",
+                batch.verb, batch.name, batch.index, batch.total
+            )
+        } else if let Some(busy) = &self.busy {
+            busy.label()
+        } else {
+            String::new()
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Background work
     // -----------------------------------------------------------------------
@@ -488,6 +596,9 @@ impl HubApp {
         }
         self.busy = Some(Busy::Check);
         self.download = None;
+        self.cancel = None;
+        self.batch = None;
+        self.next_check_at = Instant::now() + check_interval(&self.cfg);
         let tx = self.tx.clone();
         let paths = self.paths.clone();
         let cfg = self.cfg.clone();
@@ -513,6 +624,10 @@ impl HubApp {
         self.busy = Some(Busy::Install(name.clone()));
         self.download = None;
         self.log.clear();
+        self.batch = None;
+        self.retry_ids.clear();
+        let cancel = CancelToken::new();
+        self.cancel = Some(cancel.clone());
 
         let tx = self.tx.clone();
         let paths = self.paths.clone();
@@ -523,34 +638,58 @@ impl HubApp {
                 let _ = tx.send(Msg::Progress(event));
                 ctx.request_repaint();
             };
-            let (text, ok) = match ops::install(&id, &paths, &cfg, false, &report) {
-                Ok(outcome) => {
-                    let mut text = format!(
-                        "{} {} installed successfully.",
-                        name,
-                        outcome.version
-                    );
-                    if let Some(vt) = &outcome.vt {
-                        text.push_str(&format!(" VirusTotal: {}.", vt.verdict.label()));
-                    } else if outcome.already_installed {
-                        text = format!("{} {} is already installed.", name, outcome.version);
+            let (text, ok, failed, cancelled) =
+                match ops::install_with_cancel(&id, &paths, &cfg, false, &cancel, &report) {
+                    Ok(outcome) => {
+                        let mut text = format!(
+                            "{} {} installed successfully.",
+                            name, outcome.version
+                        );
+                        if let Some(vt) = &outcome.vt {
+                            text.push_str(&format!(" VirusTotal: {}.", vt.verdict.label()));
+                        } else if outcome.already_installed {
+                            text = format!("{} {} is already installed.", name, outcome.version);
+                        }
+                        (text, true, Vec::new(), false)
                     }
-                    (text, true)
-                }
-                Err(error) => (format!("{name}: {error}"), false),
-            };
-            let _ = tx.send(Msg::Done { text, ok });
+                    Err(artcraft_core::Error::Cancelled) => (
+                        format!("{name}: installation cancelled."),
+                        false,
+                        Vec::new(),
+                        true,
+                    ),
+                    Err(error) => (format!("{name}: {error}"), false, vec![id.clone()], false),
+                };
+            let _ = tx.send(Msg::Done {
+                text,
+                ok,
+                failed,
+                cancelled,
+            });
             ctx.request_repaint();
         });
     }
 
-    fn spawn_upgrade(&mut self, ctx: &egui::Context, ids: Vec<String>) {
+    /// Shared implementation for multi-app operations: reports per-app progress
+    /// (`Msg::Batch`), supports cancellation and collects retryable failures.
+    fn spawn_batch(
+        &mut self,
+        ctx: &egui::Context,
+        ids: Vec<String>,
+        busy: Busy,
+        verb: &'static str,
+        done_noun: &'static str,
+    ) {
         if self.busy.is_some() || ids.is_empty() {
             return;
         }
-        self.busy = Some(Busy::Upgrade);
+        self.busy = Some(busy);
         self.download = None;
         self.log.clear();
+        self.batch = None;
+        self.retry_ids.clear();
+        let cancel = CancelToken::new();
+        self.cancel = Some(cancel.clone());
 
         let tx = self.tx.clone();
         let paths = self.paths.clone();
@@ -564,75 +703,121 @@ impl HubApp {
             let total = ids.len();
             let mut succeeded = 0usize;
             let mut failures = Vec::new();
-            for id in ids {
-                let name = catalog::by_id(&id)
+            let mut failed_ids = Vec::new();
+            let mut cancelled = false;
+            for (index, id) in ids.iter().enumerate() {
+                if cancel.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                let name = catalog::by_id(id)
                     .map(|a| a.name.to_string())
                     .unwrap_or_else(|| id.clone());
-                match ops::install(&id, &paths, &cfg, false, &report) {
+                let _ = tx.send(Msg::Batch {
+                    verb: verb.to_string(),
+                    index: index + 1,
+                    total,
+                    name: name.clone(),
+                });
+                ctx.request_repaint();
+                match ops::install_with_cancel(id, &paths, &cfg, false, &cancel, &report) {
                     Ok(_) => succeeded += 1,
-                    Err(error) => failures.push(format!("{name}: {error}")),
+                    Err(artcraft_core::Error::Cancelled) => {
+                        cancelled = true;
+                        break;
+                    }
+                    Err(error) => {
+                        failed_ids.push(id.clone());
+                        failures.push(format!("{name}: {error}"));
+                    }
                 }
             }
-            let mut text = format!("{succeeded} of {total} app(s) updated.");
+            let mut text = if cancelled {
+                format!("Cancelled after {succeeded} of {total} {done_noun}.")
+            } else {
+                format!("{succeeded} of {total} {done_noun}.")
+            };
             if !failures.is_empty() {
                 text.push_str(" Failed: ");
                 text.push_str(&failures.join(" · "));
             }
             let _ = tx.send(Msg::Done {
                 text,
-                ok: failures.is_empty(),
+                ok: failures.is_empty() && !cancelled,
+                failed: failed_ids,
+                cancelled,
             });
             ctx.request_repaint();
         });
     }
 
+    fn spawn_upgrade(&mut self, ctx: &egui::Context, ids: Vec<String>) {
+        self.spawn_batch(ctx, ids, Busy::Upgrade, "Updating", "app(s) updated");
+    }
+
     fn spawn_install_all(&mut self, ctx: &egui::Context) {
-        if self.busy.is_some() {
-            return;
-        }
         let ids: Vec<String> = self
             .statuses
             .iter()
             .filter(|s| s.installed_version.is_none() && s.plan.is_some())
             .map(|s| s.id.clone())
             .collect();
-        if ids.is_empty() {
+        self.spawn_batch(ctx, ids, Busy::InstallAll, "Installing", "app(s) installed");
+    }
+
+    fn spawn_retry_failed(&mut self, ctx: &egui::Context) {
+        let ids = self.retry_ids.clone();
+        self.spawn_batch(ctx, ids, Busy::RetryFailed, "Retrying", "app(s) installed");
+    }
+
+    fn spawn_rollback(
+        &mut self,
+        ctx: &egui::Context,
+        id: String,
+        target: Option<String>,
+    ) {
+        if self.busy.is_some() {
             return;
         }
-        self.busy = Some(Busy::InstallAll);
+        let name = catalog::by_id(&id)
+            .map(|a| a.name.to_string())
+            .unwrap_or_else(|| id.clone());
+        self.busy = Some(Busy::Install(name.clone()));
         self.download = None;
         self.log.clear();
+        self.batch = None;
+        self.retry_ids.clear();
+        self.cancel = None;
 
         let tx = self.tx.clone();
         let paths = self.paths.clone();
-        let cfg = self.cfg.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let report = |event: Progress| {
+            let progress = |event: Progress| {
                 let _ = tx.send(Msg::Progress(event));
                 ctx.request_repaint();
             };
-            let total = ids.len();
-            let mut succeeded = 0usize;
-            let mut failures = Vec::new();
-            for id in ids {
-                let name = catalog::by_id(&id)
-                    .map(|a| a.name.to_string())
-                    .unwrap_or_else(|| id.clone());
-                match ops::install(&id, &paths, &cfg, false, &report) {
-                    Ok(_) => succeeded += 1,
-                    Err(error) => failures.push(format!("{name}: {error}")),
+            match ops::rollback(&id, target.as_deref(), &paths, &progress) {
+                Ok(outcome) => {
+                    let _ = tx.send(Msg::Done {
+                        text: format!(
+                            "{} {} is active and pinned.",
+                            name, outcome.version
+                        ),
+                        ok: true,
+                        failed: Vec::new(),
+                        cancelled: false,
+                    });
+                }
+                Err(error) => {
+                    let _ = tx.send(Msg::Done {
+                        text: format!("{name}: {error}"),
+                        ok: false,
+                        failed: vec![id.clone()],
+                        cancelled: false,
+                    });
                 }
             }
-            let mut text = format!("{succeeded} of {total} app(s) installed.");
-            if !failures.is_empty() {
-                text.push_str(" Failed: ");
-                text.push_str(&failures.join(" · "));
-            }
-            let _ = tx.send(Msg::Done {
-                text,
-                ok: failures.is_empty(),
-            });
             ctx.request_repaint();
         });
     }
@@ -646,6 +831,8 @@ impl HubApp {
             .unwrap_or_else(|| id.clone());
         self.busy = Some(Busy::Check);
         self.download = None;
+        self.cancel = None;
+        self.batch = None;
         self.log.clear();
 
         let tx = self.tx.clone();
@@ -657,7 +844,7 @@ impl HubApp {
                 let _ = tx.send(Msg::Progress(event));
                 ctx.request_repaint();
             };
-            match ops::vt_recheck(&id, &paths, &cfg, &report) {
+            let (text, ok) = match ops::vt_recheck(&id, &paths, &cfg, &report) {
                 Ok(vt) => {
                     let text = format!(
                         "VirusTotal re-check for {name}: {} ({} of {} engines).",
@@ -665,15 +852,19 @@ impl HubApp {
                         vt.stats.bad(),
                         vt.stats.total()
                     );
-                    let _ = tx.send(Msg::Done { text, ok: vt.verdict != artcraft_core::vt::Verdict::Blocked });
+                    (
+                        text,
+                        vt.verdict != artcraft_core::vt::Verdict::Blocked,
+                    )
                 }
-                Err(error) => {
-                    let _ = tx.send(Msg::Done {
-                        text: format!("{name}: {error}"),
-                        ok: false,
-                    });
-                }
-            }
+                Err(error) => (format!("{name}: {error}"), false),
+            };
+            let _ = tx.send(Msg::Done {
+                text,
+                ok,
+                failed: Vec::new(),
+                cancelled: false,
+            });
             ctx.request_repaint();
         });
     }
@@ -689,6 +880,8 @@ impl HubApp {
                 Msg::Status(statuses) => {
                     self.busy = None;
                     self.download = None;
+                    self.cancel = None;
+                    self.batch = None;
                     self.vt_cache = VtCache::load(&self.paths);
                     let errors = statuses.iter().filter(|s| s.error.is_some()).count();
                     self.statuses = statuses;
@@ -710,13 +903,42 @@ impl HubApp {
                         }
                     }
                     if errors > 0 {
-                        self.push_log(format!(
-                            "{} app(s) could not be checked.",
-                            errors
-                        ));
+                        self.push_log(format!("{} app(s) could not be checked.", errors));
                     } else {
                         self.push_log("Release check complete.".to_string());
                     }
+
+                    // Notify (in-app + desktop) when updates appear that were
+                    // not already known from an earlier check. The initial
+                    // startup check just seeds the set (the update dialog
+                    // opens automatically for it).
+                    let updates: Vec<(String, String)> = self
+                        .statuses
+                        .iter()
+                        .filter(|s| s.update_available)
+                        .map(|s| (s.id.clone(), s.name.clone()))
+                        .collect();
+                    if self.statuses_seen {
+                        let new: Vec<&(String, String)> = updates
+                            .iter()
+                            .filter(|(id, _)| !self.update_ids_seen.contains(id))
+                            .collect();
+                        if !new.is_empty() {
+                            let names: Vec<&str> =
+                                new.iter().map(|(_, name)| name.as_str()).collect();
+                            let message = if names.len() == 1 {
+                                format!("Update available: {}", names[0])
+                            } else {
+                                format!("{} updates available: {}", names.len(), names.join(", "))
+                            };
+                            self.push_log(message.clone());
+                            self.toast(message.clone(), true);
+                            send_desktop_notification("ArtCraft Hub", &message);
+                        }
+                    }
+                    self.update_ids_seen = updates.into_iter().map(|(id, _)| id).collect();
+                    self.statuses_seen = true;
+
                     if !self.auto_opened_updates
                         && self.statuses.iter().any(|s| s.update_available)
                     {
@@ -724,16 +946,38 @@ impl HubApp {
                         self.auto_opened_updates = true;
                     }
                 }
+                Msg::Batch {
+                    verb,
+                    index,
+                    total,
+                    name,
+                } => {
+                    self.push_log(format!("{} {} ({index}/{total}) …", verb, name));
+                    self.batch = Some(BatchInfo {
+                        verb,
+                        index,
+                        total,
+                        name,
+                    });
+                }
                 Msg::Progress(Progress::Message(text)) => self.push_log(text),
                 Msg::Progress(Progress::Download { received, total }) => {
                     self.download = Some((received, total));
                 }
-                Msg::Done { text, ok } => {
+                Msg::Done {
+                    text,
+                    ok,
+                    failed,
+                    cancelled,
+                } => {
                     self.busy = None;
                     self.download = None;
+                    self.cancel = None;
+                    self.batch = None;
+                    self.retry_ids = failed;
                     self.vt_cache = VtCache::load(&self.paths);
                     self.push_log(text.clone());
-                    self.toast(text, ok);
+                    self.toast(text, ok && !cancelled);
                     needs_check = true;
                 }
                 // (icons are loaded synchronously from embedded data)
@@ -795,9 +1039,37 @@ impl HubApp {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(busy) = &self.busy {
+                            if busy.can_cancel() {
+                                if let Some(cancel) = &self.cancel {
+                                    let cancelling = cancel.is_cancelled();
+                                    if ui
+                                        .add_enabled(
+                                            !cancelling,
+                                            egui::Button::new(RichText::new(if cancelling {
+                                                "Cancelling …"
+                                            } else {
+                                                "Cancel"
+                                            })
+                                            .color(text())),
+                                        )
+                                        .on_hover_text("Stop the current download/installation")
+                                        .clicked()
+                                    {
+                                        cancel.cancel();
+                                    }
+                                }
+                            }
                             ui.add(egui::Spinner::new().size(16.0).color(accent()));
-                            ui.label(RichText::new(busy.label()).color(muted()));
+                            ui.label(RichText::new(self.busy_text()).color(muted()));
                         } else {
+                            if !self.retry_ids.is_empty()
+                                && ui
+                                    .button(format!("Retry failed ({})", self.retry_ids.len()))
+                                    .on_hover_text("Retry the apps that failed in the last operation")
+                                    .clicked()
+                            {
+                                self.spawn_retry_failed(&ctx);
+                            }
                             let updates = self
                                 .statuses
                                 .iter()
@@ -883,8 +1155,16 @@ impl HubApp {
                                 .small()
                                 .color(muted()),
                             );
+                            let text = self.busy_text();
+                            if !text.is_empty() {
+                                ui.label(RichText::new(text).small().color(muted()));
+                            }
                         } else {
-                            ui.label(RichText::new("Working …").color(muted()));
+                            let text = self.busy_text();
+                            ui.label(
+                                RichText::new(if text.is_empty() { "Working …".into() } else { text })
+                                    .color(muted()),
+                            );
                         }
                     } else if let Some(last) = self.log.last() {
                         ui.label(
@@ -1054,33 +1334,46 @@ impl HubApp {
     }
 
     fn icon(&self, ui: &mut egui::Ui, status: &AppStatus, size: f32) {
-        // Load from a process-global cache so textures survive any reset.
-        static ICON_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, egui::TextureHandle>>> =
-            std::sync::Mutex::new(None);
+        // Cache per (app, physical pixel size). egui-wgpu 0.37 has no mipmaps,
+        // so sampling a 256 px source texture down to e.g. 28–92 px aliases
+        // and can show jagged edges (especially on the Direct3D 12 backend).
+        // Pre-scaling on the CPU at the exact physical size keeps the GPU
+        // sample close to 1:1 with linear filtering.
+        static ICON_CACHE: std::sync::Mutex<
+            Option<HashMap<(String, u32), egui::TextureHandle>>,
+        > = std::sync::Mutex::new(None);
+        let ppp = ui.ctx().pixels_per_point().max(1.0);
+        let px = ((size * ppp).round() as u32).clamp(8, 512);
+
         let texture = {
             let mut cache = ICON_CACHE.lock().unwrap();
             if cache.is_none() {
-                *cache = Some(std::collections::HashMap::new());
+                *cache = Some(HashMap::new());
             }
             let cache = cache.as_mut().unwrap();
-            if !cache.contains_key(&status.id) {
+            let key = (status.id.clone(), px);
+            if !cache.contains_key(&key) {
                 // Prefer the embedded, padding-free icons (always available).
-                let img = if let Some(bytes) = embedded_icon(&status.id) {
-                    image::load_from_memory(bytes).ok().map(|img| to_color_image(&img))
+                let source = if let Some(bytes) = embedded_icon(&status.id) {
+                    image::load_from_memory(bytes).ok()
                 } else {
-                    let bundle = catalog::by_id(&status.id).map(|a| a.bundle_id()).unwrap_or_default();
-                    local_icon(&self.paths, &status.id, &bundle).and_then(|p| load_image(&p))
+                    let bundle = catalog::by_id(&status.id)
+                        .map(|a| a.bundle_id())
+                        .unwrap_or_default();
+                    local_icon(&self.paths, &status.id, &bundle)
+                        .and_then(|path| std::fs::read(path).ok())
+                        .and_then(|bytes| image::load_from_memory(&bytes).ok())
                 };
-                if let Some(image) = img {
-                    let tex = ui.ctx().load_texture(
-                        format!("icon-{}", status.id),
-                        image,
+                if let Some(image) = source {
+                    let texture = ui.ctx().load_texture(
+                        format!("icon-{}-{px}", status.id),
+                        icon_color_image(&image, px),
                         egui::TextureOptions::LINEAR,
                     );
-                    cache.insert(status.id.clone(), tex);
+                    cache.insert(key.clone(), texture);
                 }
             }
-            cache.get(&status.id).cloned()
+            cache.get(&key).cloned()
         };
         if let Some(texture) = texture {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
@@ -1185,6 +1478,9 @@ impl HubApp {
                                 );
                                 let (label, color) = status_pill(&status);
                                 status_badge(ui, label, color);
+                                if let Some((label, color)) = release_channel_badge(&status) {
+                                    mini_badge(ui, label, color);
+                                }
                             });
                             ui.label(
                                 RichText::new(&status.tagline)
@@ -1211,7 +1507,7 @@ impl HubApp {
                         let mut info_height = 0.0;
                         let mut security_height = 0.0;
                         card_columns(ui, 2, |cols| {
-                            info_height = self.info_card(&mut cols[0], &status, target);
+                            info_height = self.info_card(&mut cols[0], &status, target, &ctx);
                             security_height = self.security_card(&mut cols[1], &status, target);
                         });
                         let wanted = info_height.max(security_height);
@@ -1220,7 +1516,7 @@ impl HubApp {
                             ctx.request_repaint();
                         }
                     } else {
-                        self.info_card(ui, &status, 0.0);
+                        self.info_card(ui, &status, 0.0, &ctx);
                         card_gap(ui);
                         self.security_card(ui, &status, 0.0);
                     }
@@ -1248,18 +1544,10 @@ impl HubApp {
                     .unwrap_or("No release notes available.");
                 egui::ScrollArea::vertical()
                     .id_salt("notes")
-                    .max_height(220.0)
+                    .max_height(240.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(truncate(notes, 6000))
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(muted()),
-                            )
-                            .wrap(),
-                        );
+                        markdown_notes_ui(ui, &truncate(notes, 6000));
                     });
             });
     }
@@ -1286,6 +1574,20 @@ impl HubApp {
                     .min_size(Vec2::new(140.0, 34.0)),
                 )
                 .clicked()
+            {
+                self.spawn_install(ctx, status.id.clone());
+            }
+
+            if !busy
+                && self.retry_ids.iter().any(|id| id == &status.id)
+                && ui
+                    .add(
+                        egui::Button::new(RichText::new("Retry").color(text()))
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(Vec2::new(80.0, 34.0)),
+                    )
+                    .on_hover_text("Retry this app after the failure")
+                    .clicked()
             {
                 self.spawn_install(ctx, status.id.clone());
             }
@@ -1362,35 +1664,11 @@ impl HubApp {
                     )
                     .clicked()
             {
-                let tx = self.tx.clone();
-                let paths = self.paths.clone();
-                let busy_name = status.name.clone();
-                let name = status.name.clone();
-                let id = status.id.clone();
-                let target = status.rollback_version.clone();
-                let ctx = ctx.clone();
-                std::thread::spawn(move || {
-                    let progress = |event: Progress| {
-                        let _ = tx.send(Msg::Progress(event));
-                        ctx.request_repaint();
-                    };
-                    match ops::rollback(&id, target.as_deref(), &paths, &progress) {
-                        Ok(outcome) => {
-                            let _ = tx.send(Msg::Done {
-                                text: format!("{} {} is active and pinned.", name.clone(), outcome.version),
-                                ok: true,
-                            });
-                        }
-                        Err(error) => {
-                            let _ = tx.send(Msg::Done {
-                                text: format!("{name}: {error}"),
-                                ok: false,
-                            });
-                        }
-                    }
-                    ctx.request_repaint();
-                });
-                self.busy = Some(Busy::Install(busy_name));
+                self.spawn_rollback(
+                    ctx,
+                    status.id.clone(),
+                    status.rollback_version.clone(),
+                );
             }
 
             if status.update_available || status.skipped {
@@ -1442,9 +1720,17 @@ impl HubApp {
     /// Renders the app's facts card. Returns the natural content height so the
     /// caller can match it with the Security card; `min_inner_height` pads the
     /// frame to that shared height.
-    fn info_card(&self, ui: &mut egui::Ui, status: &AppStatus, min_inner_height: f32) -> f32 {
+    fn info_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        status: &AppStatus,
+        min_inner_height: f32,
+        ctx: &egui::Context,
+    ) -> f32 {
         let plan = status.plan.as_ref();
-        egui::Frame::new()
+        let busy = self.busy.is_some();
+        let mut activate: Option<String> = None;
+        let height = egui::Frame::new()
             .fill(card())
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::same(14))
@@ -1488,11 +1774,14 @@ impl HubApp {
                         }
                         if let Some(plan) = plan {
                             let channel = ReleaseVersion::parse(&plan.tag).channel();
-                            if channel == ReleaseChannel::Beta {
-                                row(ui, "Channel", "Beta", warn());
-                            } else if plan.prerelease {
-                                row(ui, "Channel", "Pre-release", warn());
-                            }
+                            let (label, color) = if channel == ReleaseChannel::Beta {
+                                ("Beta", warn())
+                            } else if channel == ReleaseChannel::Stable && !plan.prerelease {
+                                ("Stable", ok())
+                            } else {
+                                ("Pre-release", warn())
+                            };
+                            row(ui, "Channel", label, color);
                         }
                         if status.pinned {
                             row(
@@ -1509,12 +1798,42 @@ impl HubApp {
                             row(ui, "Rollback", version, muted());
                         }
                         if !status.versions.is_empty() {
-                            row(
-                                ui,
-                                "Versions",
-                                &status.versions.join(", "),
-                                muted(),
-                            );
+                            ui.label(RichText::new("Versions").color(muted()));
+                            ui.vertical(|ui| {
+                                for version in &status.versions {
+                                    let active = status.installed_version.as_deref()
+                                        == Some(version.as_str());
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(version).color(
+                                            if active { ok() } else { text() },
+                                        ));
+                                        if ReleaseVersion::parse(version).channel()
+                                            == ReleaseChannel::Beta
+                                        {
+                                            mini_badge(ui, "Beta", warn());
+                                        }
+                                        if active {
+                                            ui.label(
+                                                RichText::new("active").small().color(ok()),
+                                            );
+                                        } else if ui
+                                            .add_enabled(
+                                                !busy,
+                                                egui::Button::new(
+                                                    RichText::new("Use & pin").small(),
+                                                ),
+                                            )
+                                            .on_hover_text(
+                                                "Activate this version and pin the app to it",
+                                            )
+                                            .clicked()
+                                        {
+                                            activate = Some(version.clone());
+                                        }
+                                    });
+                                }
+                            });
+                            ui.end_row();
                         }
                         let sha = status
                             .latest_sha256
@@ -1534,10 +1853,95 @@ impl HubApp {
                     });
                 ui.cursor().min.y - top
             })
-            .inner
+            .inner;
+        if let Some(version) = activate {
+            self.spawn_rollback(ctx, status.id.clone(), Some(version));
+        }
+        height
+    }
+
+    fn diagnostic_report(&self, status: &AppStatus) -> String {
+        let mut out = String::new();
+        out.push_str(&format!("ArtCraft Hub {}\n", env!("CARGO_PKG_VERSION")));
+        out.push_str(&format!(
+            "OS: {} / {}\n",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ));
+        out.push_str(&format!("App: {} ({})\n", status.name, status.id));
+        out.push_str(&format!(
+            "Installed: {}\n",
+            status.installed_version.as_deref().unwrap_or("-")
+        ));
+        out.push_str(&format!(
+            "Latest: {} ({})\n",
+            status.latest_version.as_deref().unwrap_or("-"),
+            status.latest_tag.as_deref().unwrap_or("-")
+        ));
+        out.push_str(&format!(
+            "Update available: {}; pinned: {}; skipped: {}\n",
+            status.update_available, status.pinned, status.skipped
+        ));
+        if !status.versions.is_empty() {
+            out.push_str(&format!("Versions on disk: {}\n", status.versions.join(", ")));
+        }
+        if let Some(plan) = &status.plan {
+            out.push_str(&format!("Release URL: {}\n", plan.release_url));
+            out.push_str(&format!(
+                "Asset: {} ({} bytes)\n",
+                plan.asset_name, plan.asset_size
+            ));
+            out.push_str(&format!("SHA-256: {}\n", plan.sha256));
+            if let Some(sums) = &plan.sums_sha256 {
+                out.push_str(&format!("SHA256SUMS.txt digest: {sums}\n"));
+            }
+            if let Some(api) = &plan.api_sha256 {
+                out.push_str(&format!("GitHub asset digest: {api}\n"));
+            }
+            out.push_str(&format!("Pre-release flag: {}\n", plan.prerelease));
+        }
+        if let Some(error) = &status.error {
+            out.push_str(&format!("Error: {error}\n"));
+        }
+        out.push_str(&format!(
+            "VirusTotal key: {}; GitHub token: {}; beta channel: {}\n",
+            if self.cfg.vt_key().is_some() { "configured" } else { "missing" },
+            if self.cfg.github_token().is_some() { "configured" } else { "missing" },
+            if self.cfg.include_beta_releases { "on" } else { "off" }
+        ));
+        out.push_str(&format!(
+            "Require SHA256SUMS: {}; require attestations: {}; require GPG: {}\n",
+            self.cfg.require_sha256sums,
+            self.cfg.require_attestations,
+            self.cfg.require_gpg_signature
+        ));
+        out.push_str(&format!("Config: {}\n", self.paths.config_file().display()));
+        out.push_str(&format!("State: {}\n", self.paths.state_file().display()));
+        if !self.log.is_empty() {
+            out.push_str("Recent log:\n");
+            for line in self.log.iter().rev().take(25).rev() {
+                out.push_str("  ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
     }
 
     fn security_card(&mut self, ui: &mut egui::Ui, status: &AppStatus, min_inner_height: f32) -> f32 {
+        let plan = status.plan.as_ref();
+        let vt_cached = status
+            .latest_sha256
+            .as_deref()
+            .and_then(|sha| self.vt_cache.entries.get(&sha.to_ascii_lowercase()))
+            .map(|result| {
+                (
+                    result.verdict,
+                    result.stats.bad(),
+                    result.stats.total(),
+                    result.checked_at,
+                )
+            });
         egui::Frame::new()
             .fill(card())
             .corner_radius(CornerRadius::same(10))
@@ -1570,9 +1974,70 @@ impl HubApp {
                     true,
                     "No root; installs only into ~/.local",
                 );
-                if self.cfg.vt_key().is_some() {
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
+
+                if let Some(plan) = plan {
+                    match plan.api_sha256.as_deref() {
+                        Some(api) if api.eq_ignore_ascii_case(&plan.sha256) => info_line(
+                            ui,
+                            ok(),
+                            "GitHub asset digest matches SHA256SUMS.txt",
+                        ),
+                        Some(_) => info_line(
+                            ui,
+                            bad(),
+                            "GitHub asset digest disagrees with SHA256SUMS.txt",
+                        ),
+                        None => info_line(
+                            ui,
+                            muted(),
+                            "GitHub asset digest not published (SHA256SUMS.txt checked on its own)",
+                        ),
+                    }
+                    if let Some(sums) = &plan.sums_sha256 {
+                        ui.label(
+                            RichText::new(format!(
+                                "SHA256SUMS.txt digest: {}…",
+                                &sums[..16.min(sums.len())]
+                            ))
+                            .small()
+                            .color(muted()),
+                        );
+                    }
+                    if !plan.asset_name.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "Artifact: {} ({})",
+                                plan.asset_name,
+                                format_size(plan.asset_size)
+                            ))
+                            .small()
+                            .color(muted()),
+                        );
+                    }
+                }
+
+                if let Some((verdict, bad_count, total, checked_at)) = vt_cached {
+                    let color = match verdict {
+                        artcraft_core::vt::Verdict::Clean => ok(),
+                        artcraft_core::vt::Verdict::Blocked => bad(),
+                        artcraft_core::vt::Verdict::Unknown => warn(),
+                    };
+                    info_line(
+                        ui,
+                        color,
+                        &format!(
+                            "VirusTotal cached result: {} ({} of {} engines, checked {})",
+                            verdict.label(),
+                            bad_count,
+                            total,
+                            format_date(checked_at)
+                        ),
+                    );
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if self.cfg.vt_key().is_some() {
                         if let Some(sha) = &status.latest_sha256 {
                             let url = self
                                 .vt_cache
@@ -1605,8 +2070,17 @@ impl HubApp {
                         {
                             self.spawn_vt_recheck(&ctx, id);
                         }
-                    });
-                }
+                    }
+                    if ui
+                        .add(egui::Button::new("Copy diagnostics").small())
+                        .on_hover_text("Copy app details, verification data and the recent log (no secrets)")
+                        .clicked()
+                    {
+                        let report = self.diagnostic_report(status);
+                        ui.ctx().copy_text(report);
+                        self.toast("Diagnostic report copied.", true);
+                    }
+                });
                 ui.cursor().min.y - top
             })
             .inner
@@ -1615,9 +2089,11 @@ impl HubApp {
     fn settings_view(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");
         ui.label(
-            RichText::new(
-                "Configuration is stored in ~/.config/artcraft-hub/config.toml with mode 0600.",
-            )
+            RichText::new(if cfg!(target_os = "windows") {
+                "Configuration is stored in the user config directory."
+            } else {
+                "Configuration is stored in ~/.config/artcraft-hub/config.toml with mode 0600."
+            })
             .small()
             .color(muted()),
         );
@@ -1714,7 +2190,14 @@ impl HubApp {
                                 ui.label(RichText::new("Behaviour").strong().color(text()));
                                 ui.checkbox(&mut self.settings.require_sums, "Require SHA256SUMS.txt");
                                 ui.checkbox(&mut self.settings.install_1024, "Install 1024 px icon");
-                                ui.checkbox(&mut self.settings.follow_omarchy_theme, "Follow Omarchy theme");
+                                ui.checkbox(
+                                    &mut self.settings.follow_omarchy_theme,
+                                    if cfg!(target_os = "windows") {
+                                        "Follow theme"
+                                    } else {
+                                        "Follow Omarchy theme"
+                                    },
+                                );
                                 ui.checkbox(&mut self.settings.include_beta_releases, "Beta channel");
                                 ui.label(
                                     RichText::new(
@@ -1789,6 +2272,8 @@ impl HubApp {
                                 set_palette(&theme);
                                 apply_visuals(ui.ctx());
                                 ui.ctx().request_repaint();
+                                self.next_check_at =
+                                    Instant::now() + check_interval(&self.cfg);
                                 self.toast("Settings saved.", true);
                                 self.spawn_check(ui.ctx(), channel_changed);
                             }
@@ -1858,7 +2343,12 @@ impl HubApp {
                         ui.checkbox(&mut checked, "");
                         self.icon(ui, status, 28.0);
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(&status.name).strong());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&status.name).strong());
+                                if let Some((label, color)) = release_channel_badge(status) {
+                                    mini_badge(ui, label, color);
+                                }
+                            });
                             ui.label(
                                 RichText::new(gui_text(ops::version_label(
                                     status.installed_version.as_deref(),
@@ -2121,6 +2611,18 @@ impl HubApp {
     }
 }
 
+impl HubApp {
+    fn save_geometry_on_exit(&mut self) {
+        // Take one last reading so a drag right before closing is not lost.
+        if self.hypr_active {
+            if let Some(state) = window::snapshot() {
+                self.apply_window_state(state);
+            }
+        }
+        self.geometry.save(&self.paths);
+    }
+}
+
 impl eframe::App for HubApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -2140,6 +2642,20 @@ impl eframe::App for HubApp {
         if !self.icons_started {
             self.icons_started = true;
             self.spawn_check(&ctx, false);
+        }
+
+        // Scheduled periodic release check while the hub is open.
+        if self.busy.is_none() {
+            let now = Instant::now();
+            if now >= self.next_check_at {
+                self.spawn_check(&ctx, true);
+            } else {
+                ctx.request_repaint_after(
+                    self.next_check_at
+                        .saturating_duration_since(now)
+                        .min(Duration::from_secs(60)),
+                );
+            }
         }
 
         // Keyboard shortcuts.
@@ -2261,20 +2777,52 @@ impl eframe::App for HubApp {
         self.persist_geometry(&ctx);
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Take one last reading so a drag right before closing is not lost.
-        if self.hypr_active {
-            if let Some(state) = window::snapshot() {
-                self.apply_window_state(state);
-            }
-        }
-        self.geometry.save(&self.paths);
+        self.save_geometry_on_exit();
+    }
+
+    #[cfg(target_os = "windows")]
+    fn on_exit(&mut self) {
+        self.save_geometry_on_exit();
     }
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn check_interval(cfg: &Config) -> Duration {
+    Duration::from_secs(cfg.check_interval_minutes.clamp(1, 24 * 60) * 60)
+}
+
+/// Best-effort desktop notification for newly discovered updates.
+fn send_desktop_notification(title: &str, body: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.BalloonTipTitle = $env:ARTCRAFT_HUB_TITLE; $n.BalloonTipText = $env:ARTCRAFT_HUB_BODY; $n.Visible = $true; $n.ShowBalloonTip(5000); Start-Sleep -Seconds 6; $n.Dispose()";
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+            .env("ARTCRAFT_HUB_TITLE", title)
+            .env("ARTCRAFT_HUB_BODY", body)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("notify-send")
+            .args(["--app-name=ArtCraft Hub", title, body])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
 
 fn row(ui: &mut egui::Ui, label: &str, value: &str, color: Color32) {
     ui.label(RichText::new(label).color(muted()));
@@ -2460,6 +3008,246 @@ fn status_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
         });
 }
 
+/// Small pill used for channel markers next to names/versions.
+fn mini_badge(ui: &mut egui::Ui, label: &str, color: Color32) {
+    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28);
+    let stroke = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 130);
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(6, 2))
+        .stroke(Stroke::new(1.0, stroke))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(10.0).strong().color(color));
+        });
+}
+
+/// Channel badge for the latest known release: Stable, Beta or Pre-release.
+fn release_channel_badge(status: &AppStatus) -> Option<(&'static str, Color32)> {
+    let tag = status.latest_tag.as_deref()?;
+    let flagged_pre = status.plan.as_ref().is_some_and(|plan| plan.prerelease);
+    Some(match ReleaseVersion::parse(tag).channel() {
+        ReleaseChannel::Beta => ("Beta", warn()),
+        ReleaseChannel::Stable if !flagged_pre => ("Stable", ok()),
+        _ => ("Pre-release", warn()),
+    })
+}
+
+fn info_line(ui: &mut egui::Ui, color: Color32, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 3.0, color);
+        ui.label(RichText::new(text).small().color(muted()));
+    });
+}
+
+/// Small Markdown renderer for GitHub release notes: headings, bullets,
+/// inline code, bold/italic and `[text](url)` links (shown as styled text),
+/// plus fenced code blocks. Deliberately dependency-free.
+fn markdown_notes_ui(ui: &mut egui::Ui, notes: &str) {
+    let max_width = ui.available_width();
+    let mut in_code = false;
+    let mut first = true;
+    for raw in notes.lines() {
+        let line = raw.trim_end();
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            let job = markdown_job(line, 11.5, false, Color32::from_gray(210), max_width, true);
+            ui.add(egui::Label::new(job).wrap());
+            first = false;
+            continue;
+        }
+        if trimmed.is_empty() {
+            if !first {
+                ui.add_space(4.0);
+            }
+            continue;
+        }
+        if is_markdown_rule(trimmed) {
+            ui.separator();
+            first = false;
+            continue;
+        }
+        if let Some((level, title)) = markdown_heading(trimmed) {
+            if !first {
+                ui.add_space(5.0);
+            }
+            let size = match level {
+                1 => 15.5,
+                2 => 14.0,
+                _ => 13.0,
+            };
+            let job = markdown_job(title, size, true, text(), max_width, false);
+            ui.add(egui::Label::new(job).wrap());
+            first = false;
+            continue;
+        }
+        let content = if let Some(rest) = stripped_list_item(trimmed) {
+            format!("– {rest}")
+        } else if let Some(rest) = trimmed.strip_prefix("> ") {
+            format!("│ {rest}")
+        } else {
+            trimmed.to_string()
+        };
+        let job = markdown_job(&content, 12.5, false, muted(), max_width, false);
+        ui.add(egui::Label::new(job).wrap());
+        first = false;
+    }
+}
+
+fn is_markdown_rule(line: &str) -> bool {
+    let t = line.trim();
+    t.len() >= 3 && (t.chars().all(|c| c == '-') || t.chars().all(|c| c == '*') || t.chars().all(|c| c == '_'))
+}
+
+fn markdown_heading(line: &str) -> Option<(usize, &str)> {
+    let hashes = line.chars().take_while(|c| *c == '#').count();
+    if (1..=6).contains(&hashes) {
+        let rest = line[hashes..].trim_start();
+        if line[hashes..].starts_with(' ') || line[hashes..].is_empty() {
+            return Some((hashes, rest));
+        }
+    }
+    None
+}
+
+fn stripped_list_item(line: &str) -> Option<&str> {
+    for marker in ["- ", "* ", "+ "] {
+        if let Some(rest) = line.strip_prefix(marker) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn markdown_job(
+    text: &str,
+    size: f32,
+    heading: bool,
+    color: Color32,
+    max_width: f32,
+    code_block: bool,
+) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+
+    fn flush(
+        job: &mut LayoutJob,
+        plain: &mut String,
+        size: f32,
+        color: Color32,
+        bold: bool,
+        italic: bool,
+        code: bool,
+        code_block: bool,
+    ) {
+        if plain.is_empty() {
+            return;
+        }
+        let font_id = if code || code_block {
+            FontId::monospace((size - 0.5).max(10.0))
+        } else {
+            FontId::proportional(size)
+        };
+        job.append(
+            plain,
+            0.0,
+            TextFormat {
+                font_id,
+                color,
+                italics: italic,
+                underline: if code && !code_block {
+                    Stroke::new(1.0, color.linear_multiply(0.7))
+                } else {
+                    Stroke::NONE
+                },
+                ..Default::default()
+            },
+        );
+        plain.clear();
+        let _ = bold;
+    }
+
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = max_width;
+    if code_block {
+        job.append(
+            text,
+            0.0,
+            TextFormat {
+                font_id: FontId::monospace(size),
+                color,
+                ..Default::default()
+            },
+        );
+        return job;
+    }
+
+    let bytes = text.as_bytes();
+    let mut plain = String::new();
+    let mut bold = heading;
+    let mut italic = false;
+    let mut code = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &text[i..];
+        if rest.starts_with("**") {
+            flush(&mut job, &mut plain, size, color, bold, italic, code, false);
+            bold = !bold;
+            i += 2;
+            continue;
+        }
+        if rest.starts_with('`') {
+            flush(&mut job, &mut plain, size, color, bold, italic, code, false);
+            code = !code;
+            i += 1;
+            continue;
+        }
+        if rest.starts_with('[') {
+            if let Some(close) = rest.find("](") {
+                let after = &rest[close + 2..];
+                if let Some(end) = after.find(')') {
+                    flush(&mut job, &mut plain, size, color, bold, italic, code, false);
+                    let label = &rest[1..close];
+                    let url = &after[..end];
+                    let mut label_text = label.to_string();
+                    if label_text == url {
+                        label_text = url.to_string();
+                    }
+                    job.append(
+                        &label_text,
+                        0.0,
+                        TextFormat {
+                            font_id: FontId::proportional(size),
+                            color: accent(),
+                            underline: Stroke::new(1.0, accent()),
+                            italics: italic,
+                            ..Default::default()
+                        },
+                    );
+                    i += close + 2 + end + 1;
+                    continue;
+                }
+            }
+        }
+        if rest.starts_with('*') && !code {
+            flush(&mut job, &mut plain, size, color, bold, italic, code, false);
+            italic = !italic;
+            i += 1;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap();
+        plain.push(ch);
+        i += ch.len_utf8();
+    }
+    flush(&mut job, &mut plain, size, color, bold, italic, code, false);
+    job
+}
+
 fn format_size(bytes: u64) -> String {
     const MB: f64 = 1024.0 * 1024.0;
     let bytes = bytes as f64;
@@ -2547,17 +3335,26 @@ fn side_status(status: &AppStatus) -> (String, Color32) {
     if status.skipped {
         return ("Latest release skipped".into(), muted());
     }
+    let beta_suffix = if status
+        .latest_tag
+        .as_deref()
+        .is_some_and(|tag| ReleaseVersion::parse(tag).channel() == ReleaseChannel::Beta)
+    {
+        " · beta"
+    } else {
+        ""
+    };
     if status.update_available {
         (
             format!(
-                "Update {} -> {}",
+                "Update {} -> {}{beta_suffix}",
                 status.installed_version.as_deref().unwrap_or("?"),
                 status.latest_version.as_deref().unwrap_or("?")
             ),
             warn(),
         )
     } else if let Some(version) = &status.installed_version {
-        (format!("Installed - {version}"), ok())
+        (format!("Installed - {version}{beta_suffix}"), ok())
     } else if let Some(error) = &status.error {
         if error.contains("No release") {
             ("No release yet".into(), muted())
@@ -2565,7 +3362,7 @@ fn side_status(status: &AppStatus) -> (String, Color32) {
             ("Check failed".into(), muted())
         }
     } else if let Some(latest) = &status.latest_version {
-        (format!("Not installed - {latest}"), muted())
+        (format!("Not installed - {latest}{beta_suffix}"), muted())
     } else {
         ("Unknown".into(), muted())
     }
@@ -2619,16 +3416,50 @@ fn open_url(url: &str) {
     }
 }
 
-fn load_image(path: &PathBuf) -> Option<egui::ColorImage> {
-    let bytes = std::fs::read(path).ok()?;
-    let image = image::load_from_memory(&bytes).ok()?;
-    Some(to_color_image(&image))
-}
-
-fn to_color_image(image: &image::DynamicImage) -> egui::ColorImage {
-    let image = image.thumbnail(256, 256).to_rgba8();
-    let size = [image.width() as usize, image.height() as usize];
-    egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw())
+/// High-quality icon resampling for egui's texture pipeline.
+///
+/// Resamples in premultiplied-alpha float space with Lanczos3 so transparent
+/// edges don't pick up dark halos, then converts back to straight-alpha u8
+/// for `ColorImage`. Rendering the result at the target physical pixel size
+/// avoids the aliasing/jagged edges caused by GPU minification without mipmaps.
+fn icon_color_image(image: &image::DynamicImage, pixels: u32) -> egui::ColorImage {
+    let rgba = image.to_rgba32f();
+    let premult = image::ImageBuffer::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let p = rgba.get_pixel(x, y);
+        let a = p[3].clamp(0.0, 1.0);
+        image::Rgba([
+            p[0].clamp(0.0, 1.0) * a,
+            p[1].clamp(0.0, 1.0) * a,
+            p[2].clamp(0.0, 1.0) * a,
+            a,
+        ])
+    });
+    let resized = image::imageops::resize(
+        &premult,
+        pixels,
+        pixels,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let mut raw = Vec::with_capacity((pixels * pixels * 4) as usize);
+    for p in resized.pixels() {
+        let a = p[3].clamp(0.0, 1.0);
+        let (r, g, b) = if a > 0.0 {
+            (
+                p[0].clamp(0.0, 1.0) / a,
+                p[1].clamp(0.0, 1.0) / a,
+                p[2].clamp(0.0, 1.0) / a,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        raw.extend_from_slice(&[
+            (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (a * 255.0).round() as u8,
+        ]);
+    }
+    egui::ColorImage::from_rgba_unmultiplied([pixels as usize, pixels as usize], &raw)
 }
 
 /// Returns the icon bytes embedded in the binary (padding-free WebP, converted
@@ -2731,5 +3562,30 @@ mod tests {
         );
         assert_eq!(buckets[0], vec!['a', 'd']);
         assert_eq!(buckets[1], vec!['b', 'c']);
+    }
+
+    #[test]
+    fn parses_markdown_headings_bullets_and_rules() {
+        assert_eq!(markdown_heading("## What's Changed"), Some((2, "What's Changed")));
+        assert_eq!(markdown_heading("### Fixes"), Some((3, "Fixes")));
+        assert_eq!(markdown_heading("#hashtag"), None);
+        assert_eq!(stripped_list_item("* item"), Some("item"));
+        assert_eq!(stripped_list_item("- item"), Some("item"));
+        assert_eq!(stripped_list_item("+ item"), Some("item"));
+        assert_eq!(stripped_list_item("plain"), None);
+        assert!(is_markdown_rule("---"));
+        assert!(!is_markdown_rule("--"));
+    }
+
+    #[test]
+    fn icon_resampling_produces_requested_size() {
+        let source = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            64,
+            64,
+            image::Rgba([200, 40, 20, 255]),
+        ));
+        let icon = icon_color_image(&source, 23);
+        assert_eq!(icon.size, [23, 23]);
+        assert!(icon.pixels.iter().all(|p| p.a() == 255));
     }
 }

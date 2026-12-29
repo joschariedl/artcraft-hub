@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -337,7 +338,14 @@ pub fn scan_versions(paths: &Paths, id: &str) -> Vec<VersionEntry> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') || !path.join("bin").is_dir() {
+        if name.starts_with('.') {
+            continue;
+        }
+        #[cfg(target_os = "windows")]
+        let valid = path.join("bin").is_dir() || has_windows_executable(&path);
+        #[cfg(not(target_os = "windows"))]
+        let valid = path.join("bin").is_dir();
+        if !valid {
             continue;
         }
         found.push((ReleaseVersion::parse(name), path));
@@ -386,7 +394,7 @@ pub fn version_dir_name(version: &str) -> String {
     sanitize_component(version)
 }
 
-pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8], _mode: u32) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -399,12 +407,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
             .create(true)
             .truncate(true)
             .write(true)
-            .mode(mode)
             .open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+    #[cfg(unix)] fs::set_permissions(&tmp, fs::Permissions::from_mode(_mode))?;
     fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -419,6 +426,28 @@ pub fn installed_record(paths: &Paths, plan: &ReleasePlan, dir: &Path) -> Instal
         dir: dir.to_path_buf(),
         desktop_file: paths.desktop_file(&format!("ai.storyteller.{}", plan.app_id)),
     }
+}
+
+
+#[cfg(target_os = "windows")]
+fn has_windows_executable(dir: &std::path::Path) -> bool {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.to_ascii_lowercase().ends_with(".exe") {
+                        return true;
+                    }
+                }
+            } else if path.is_dir() {
+                if has_windows_executable(&path) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]

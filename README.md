@@ -2,21 +2,16 @@
 
 [![Latest release](https://img.shields.io/github/v/release/joschariedl/artcraft-hub?label=release)](https://github.com/joschariedl/artcraft-hub/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Platform: Linux · Wayland](https://img.shields.io/badge/platform-Linux%20%C2%B7%20Wayland-2ea44f)](#requirements)
+[![Platforms: Linux · Windows](https://img.shields.io/badge/platform-Linux%20%C2%B7%20Windows-2ea44f)](#requirements)
 
-A native installer, updater and Omarchy bar widget for the 16 **ArtCraft Craft Apps** on Arch Linux
-and [Omarchy](https://omarchy.org) under Wayland. Built in Rust with egui — no Electron, no web view.
+A native installer and updater for the 16 **Storytold ArtCraft Craft Apps** on Arch Linux / [Omarchy](https://omarchy.org) under Wayland and on Windows 10/11. Built in Rust with egui — no Electron, no web view.
 
-ArtCraft Hub downloads the official `linux-x86_64.tar.gz` packages straight from GitHub releases,
-verifies them against `SHA256SUMS.txt` **and** VirusTotal, installs them without root into
-`~/.local`, and adds desktop entries with high-resolution icons. Updates default to **stable**
-releases; an opt-in **Beta channel** allows explicit `-beta` builds (RC, nightly and untagged
-releases are never offered).
+ArtCraft Hub downloads the official packages straight from GitHub releases, verifies them against `SHA256SUMS.txt` **and** VirusTotal, installs them per-user (no root/admin), and adds desktop/Start Menu entries with high-resolution icons. Updates default to **stable** releases; an opt-in **Beta channel** allows explicit `-beta` builds (RC, nightly and untagged releases are never offered).
 
-It ships three parts:
+The Linux build ships three parts; the Windows build ships a single executable:
 
-- **`artcraft-hub`** – native GUI (Rust + egui/eframe)
-- **`artcraftctl`** – CLI for status, installation, updates and diagnostics
+- **`artcraft-hub`** – native GUI (Rust + egui/eframe): glow/OpenGL on Linux, wgpu on Direct3D 12 on Windows
+- **`artcraftctl`** – Linux CLI for status, installation, updates and diagnostics
 - **`derfleischmann.artcraft`** – Omarchy bar plugin with an update badge and popup
 
 All user-facing text is in English.
@@ -28,19 +23,18 @@ All user-facing text is in English.
 ## Contents
 
 - [The apps](#the-apps)
+- [Download](#download)
 - [Security model](#security-model)
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [VirusTotal key setup](#virustotal-key-setup)
 - [Usage](#usage)
-  - [GUI](#gui)
-  - [CLI](#cli)
-  - [Omarchy bar plugin](#omarchy-bar-plugin)
 - [Data paths](#data-paths)
 - [Configuration](#configuration)
 - [How it works](#how-it-works)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [Version history](#version-history)
 - [License](#license)
 
 ---
@@ -72,34 +66,47 @@ so there is no fallback in that case. A GitHub token (settings) fixes it.
 
 ---
 
+## Download
+
+**Windows:** pre-built binaries are attached to the
+[releases page](https://github.com/joschariedl/artcraft-hub/releases) as
+`artcraft-hub-windows-vX.Y.Z.zip`. Extract `artcraft-hub.exe` and run it directly – no installation
+required.
+
+**Linux:** releases are source-only; build and install with `./scripts/install.sh` (see
+[Installation](#installation)).
+
+---
+
 ## Security model
 
 Every install and update passes three stages. If any one fails, **nothing is installed**.
 
 1. **Origin** – downloads only from `https://github.com/…/releases/download/…`. Asset names
-   must match `<id>-<version>-linux-<arch>.tar.gz`.
+   must match the expected platform pattern (`<id>-<version>-linux-<arch>.tar.gz` on Linux,
+   portable `.zip` or `.msi` on Windows).
 2. **Integrity (SHA-256)** – the downloaded file's hash is checked against the release's
    `SHA256SUMS.txt`. The `SHA256SUMS.txt` itself is additionally verified against the digest
    published by the GitHub API (`sha256:…`). If the two sources disagree, the install aborts
    with a hard error.
-3. **Malware (VirusTotal)** – the download URL is submitted to VirusTotal for a URL scan. If
-   the content is already known as a file there, that entry is used. Installation only happens
-   when VirusTotal confirms the **content hash** of the URL response matches the expected
-   SHA-256 and **no** engine reports the file as `malicious` or `suspicious`.
+3. **Malware (VirusTotal)** – on Linux the download URL is submitted to VirusTotal for a URL
+   scan; on Windows the file hash is looked up (never uploaded). Installation only happens when
+   VirusTotal confirms the **content hash** matches the expected SHA-256 and **no** engine
+   reports the file as `malicious` or `suspicious`.
 
-### Why a URL scan instead of a file upload?
+### Why a URL scan on Linux?
 
-The release packages are 40–130 MB, but the public VirusTotal API only accepts uploads up to
-32 MB. The hub therefore uploads nothing; it hands the GitHub download URL to VirusTotal.
-VirusTotal fetches the file itself and computes the SHA-256 of the content. The hub compares
-that hash with the expected one, so a redirected or substituted file cannot slip through.
+The release packages are 40–200 MB, but the public VirusTotal API only accepts uploads up to
+32 MB. The Linux flow uploads nothing; it hands the GitHub download URL to VirusTotal, which
+fetches the file itself and computes the SHA-256. The hub compares that hash with the expected
+one, so a redirected or substituted file cannot slip through.
 
 ### Transactional installs and rollback
 
 Installs are transactional: a previous version directory is moved aside, the new tree is
 activated, and any failure restores the previous version. The hub keeps the active plus
-`keep_versions - 1` older versions on disk, so `artcraftctl rollback <id>` (or the GUI button)
-can switch back to a previous version without re-downloading; rollback auto-pins that version.
+`keep_versions - 1` older versions on disk (`artcraftctl rollback <id>` or the GUI **Use & pin**
+/ **Roll back** buttons can switch back without re-downloading; rollback pins that version).
 Apps can be pinned (`pin`/`unpin`) to disable automatic updates, and a release can be skipped
 (`skip`/`unskip`).
 
@@ -124,7 +131,8 @@ settings; missing anchors are a warning unless the corresponding `require_*` fla
 
 ### What the hub does *not* do
 
-- No root privileges, no writes outside the home directory.
+- No root/admin privileges; Linux installs stay in `~/.local`, Windows installs stay in the user
+  profile (`%LOCALAPPDATA%\ArtCraft`).
 - No background auto-update: installs always start on explicit user action.
 - No telemetry. Network access goes only to GitHub, `api.storyteller.ai` (metadata fallback)
   and – with a key configured – `www.virustotal.com`.
@@ -133,20 +141,30 @@ settings; missing anchors are a warning unless the corresponding `require_*` fla
 
 ## Requirements
 
-- Arch Linux or Omarchy (tested with Omarchy 4.0.6, Hyprland 0.56, Wayland)
+**Linux**
+- Arch Linux or Omarchy (tested with Omarchy 4.0.6, Hyprland 0.56+), Wayland
 - Rust 1.85 or newer (`rustup` recommended) – only for building
 - `git`, `python3` (used by the install script), optionally `desktop-file-utils` and
   `gtk-update-icon-cache`
 - A free [VirusTotal API key](https://www.virustotal.com/gui/my-apikey)
 
-The GUI brings everything it needs for Wayland; no X11 and no web view required.
+**Windows**
+- Windows 10 or 11 (x86_64)
+- A Direct3D 12 capable GPU with a current driver (the GUI renders with wgpu on Direct3D 12)
+- Rust 1.85 or newer – only for building from source
+- A free [VirusTotal API key](https://www.virustotal.com/gui/my-apikey)
+
+The Linux GUI uses eframe/glow (OpenGL) under Wayland; no X11, web view or Electron is needed.
+The Windows GUI is a single self-contained `.exe` using wgpu/Direct3D 12.
 
 ---
 
 ## Installation
 
+### Linux
+
 ```bash
-git clone https://github.com/derfleischmann/artcraft-hub.git
+git clone https://github.com/joschariedl/artcraft-hub.git
 cd artcraft-hub
 ./scripts/install.sh
 ```
@@ -160,9 +178,6 @@ The script builds the workspace in release mode and installs:
 | Hub icon | `~/.local/share/icons/hicolor/scalable/apps/artcraft-hub.svg` |
 | Menu entry | `~/.local/share/applications/artcraft-hub.desktop` |
 | Bar plugin | `~/.config/omarchy/plugins/derfleischmann.artcraft/` |
-
-The plugin is then validated and – if `omarchy` is available – activated in the right bar
-section. Finally `artcraftctl doctor` runs.
 
 Options:
 
@@ -180,9 +195,28 @@ Uninstall:
 ./scripts/uninstall.sh --purge    # additionally configuration, status and caches
 ```
 
+### Windows
+
+Download `artcraft-hub-windows-vX.Y.Z.zip` from the
+[releases page](https://github.com/joschariedl/artcraft-hub/releases), extract
+`artcraft-hub.exe`, and run it directly.
+
+Build from source:
+
+```powershell
+git clone https://github.com/joschariedl/artcraft-hub.git
+cd artcraft-hub
+cargo build -p artcraft-hub --release
+```
+
+The resulting `target\release\artcraft-hub.exe` runs directly. `artcraftctl` and the Omarchy plugin
+are Linux-only components.
+
 ---
 
 ## VirusTotal key setup
+
+**Linux CLI:**
 
 ```bash
 artcraftctl config --set-vt-key <YOUR_KEY>
@@ -190,16 +224,9 @@ artcraftctl config --set-vt-key <YOUR_KEY>
 
 The key is stored in `~/.config/artcraft-hub/config.toml` with mode `0600`. Alternatively it can
 be provided via the `VIRUSTOTAL_API_KEY` environment variable; the GUI offers a field under
-**Settings**.
+**Settings**. Check with `artcraftctl doctor`.
 
-Check:
-
-```bash
-artcraftctl doctor
-```
-
-Doctor reports whether the key is found, whether `~/.local/bin` is on `PATH` and whether the
-helper tools are present.
+**Windows:** open **Settings** in the hub, paste the key into the VirusTotal field, and save.
 
 ---
 
@@ -208,47 +235,51 @@ helper tools are present.
 ### GUI
 
 ```bash
-artcraft-hub
+artcraft-hub          # Linux
+artcraft-hub.exe      # Windows
 ```
 
-Or via the application menu ("ArtCraft Hub"). The UI shows all 16 supported apps with icon, installed
-version and the latest available version.
+The UI shows all 16 supported apps with icon, installed version and the latest available version.
 
-- **Install** – downloads, verifies (SHA-256 + VirusTotal) and installs the current version.
-- **Update** – appears once a newer version is available; per app or all at once. An upward arrow
-  on the right edge of the row marks an app with a pending update.
+- **Install / Update / Reinstall** – downloads, verifies (SHA-256 + VirusTotal) and installs.
+  An upward arrow on the right edge of a row marks a pending update.
 - **Stable releases by default** – only plain stable semver releases are considered. Release
   candidates (`-rc`), nightly builds, alpha/preview tags and untagged/non-semver releases are
-  ignored, even if a repository publishes a higher-numbered nightly. The **Beta channel** toggle
-  in Settings (`artcraftctl config --include-beta true`) additionally allows explicit `-beta`
-  releases (`-beta`, `-beta.1`, `-beta2`); RC/nightly/untagged releases are still never offered.
-- **Remove** – removes the program, symlinks, desktop file and icons of the app.
+  ignored. The **Beta channel** toggle in Settings (`artcraftctl config --include-beta true` on
+  Linux) additionally allows explicit `-beta` releases (`-beta`, `-beta.1`, `-beta2`); RC, nightly
+  and untagged builds are still never offered. Stable/Beta badges appear in the app header,
+  sidebar, update dialog and version list.
+- **Cancel & retry** – a `Cancel` button stops a running download/install (partial downloads
+  resume on retry). Failed apps get a `Retry` button and `Retry failed (N)`; batch operations show
+  per-app progress (`Updating PhotoCraft (2/5) …`).
+- **Scheduled checks & notifications** – while the hub is open it re-checks every
+  `check_interval_minutes`; newly discovered updates raise an in-app toast plus a desktop
+  notification (`notify-send` on Linux, a tray balloon on Windows).
+- **Versions & channels** – the app details list every version on disk with **Use & pin**, show
+  the release channel, and keep the previous-version rollback button.
+- **Release notes & diagnostics** – release notes render as Markdown; the security card shows
+  GitHub digest / SHA256SUMS details, cached VirusTotal result, artifact name/size and a
+  **Copy diagnostics** button (no secrets).
+- **Remove** – removes the program, symlinks, desktop file and icons (Windows: Start Menu entry).
 - **Refresh** – forces a network query instead of the 30-minute cache.
-- **Settings** – VirusTotal key, GitHub token, check interval, icon options, beta channel, language.
-- **Remembers its place** – the main window and the floating Log window reopen at the exact
-  position and size you left them; the selected app and sidebar filter are restored too.
-  On Hyprland (Omarchy) the hub **honors the workspace layout**: tiling and scrolling workspaces
-  stay fully in control (no forced floating, centering or resizing on launch), while a window the
-  compositor already places floating (floating workspace or float rule) restores its saved
-  rectangle through `hyprctl`. On X11 the native window rectangle is used. Other Wayland
-  compositors do not expose window positions to apps, so only the size is restored there.
-  A short startup guard prevents transient placement/DPI sizes from being saved.
-- **Log window** – floating log with **Copy** and **Clear** buttons; drag and resize it like the
-  main window and it reopens where you put it.
-- **Responsive layout** – on the app page, Info and Security sit side by side as equal-height boxes
-  (when the window is wide enough) with full-width Release notes underneath. Settings cards flow
-  into a masonry grid of as many equal-width columns as fit (1–4), packed shortest-column-first,
-  so wide windows use their space instead of leaving empty areas. Every box is separated by the
-  same 12 px gap horizontally and vertically and uses symmetric inner padding.
-- **Filters & search** – filter chips with live counts (All/Updates/Installed/Not installed),
-  search box, and keyboard shortcuts: `F5` or `Ctrl+R` refresh, `Ctrl+F` search, `Ctrl+U` updates,
-  `Ctrl+L` log, `Ctrl+,` settings, `1`–`4` filters, `Esc` close dialogs.
-- **Theme** – follows the active Omarchy theme automatically and applies changes immediately
-  when saved (configurable).
-During a download the GUI shows progress and the current verification stage. Errors are
-explained in plain text (missing key, hash conflict, VirusTotal finding, no release, …).
+- **Remembers its place** – the main window and the floating Log window reopen at the saved
+  position and size; the selected app and sidebar filter are restored too. On Hyprland (Omarchy)
+  the hub **honors the workspace layout** (tiling/floating/scrolling): only a window the
+  compositor already maps floating restores its saved rectangle through `hyprctl`. On X11/Windows
+  the native window rectangle is used; other Wayland compositors restore size only. A short
+  startup guard keeps transient launch/DPI/maximize sizes from being saved.
+- **Log window** – floating log with **Copy** and **Clear**; drag/resize it and it reopens where
+  you put it.
+- **Responsive layout** – Info and Security are equal-height boxes side by side with full-width
+  Release notes below; Settings cards flow into a responsive 1–4 column masonry grid. Every box
+  has the same 12 px gap and symmetric inner padding.
+- **Filters & search** – filter chips with live counts, search box, keyboard shortcuts (`F5` or
+  `Ctrl+R` refresh, `Ctrl+F` search, `Ctrl+U` updates, `Ctrl+L` log, `Ctrl+,` settings,
+  `1`–`4` filters, `Esc` close dialogs).
+- **Theme** – follows the active Omarchy theme automatically on Linux and applies changes
+  immediately when saved.
 
-### CLI
+### CLI (Linux)
 
 ```bash
 artcraftctl list                 # table of all apps and versions
@@ -268,24 +299,14 @@ artcraftctl rollback gridcraft   # roll back to the previous version
 artcraftctl completions bash     # print shell completions
 artcraftctl doctor               # check environment and keys
 artcraftctl config --show        # show current configuration
-artcraftctl config --include-beta true   # also offer explicit -beta releases (RC/nightly ignored)
+artcraftctl config --include-beta true   # also offer explicit -beta releases
 ```
 
 Useful flags: `--json` for machine-readable output (`list`, `status`, `check`, `doctor`),
 `-y/--yes` to skip the confirmation, `--force` to reinstall the latest version,
 `--refresh` to ignore the metadata cache.
 
-Example:
-
-```console
-$ artcraftctl status
-App          Installed    Latest         Status
-photocraft   0.16.0       0.17.0         Update available
-gridcraft    0.13.0       0.13.0         up to date
-vectorcraft  –            0.18.0         not installed
-```
-
-### Omarchy bar plugin
+### Omarchy bar plugin (Linux)
 
 The plugin sits in the right bar section (paintbrush icon). It shows a dot and highlight once
 updates are available; the tooltip names the count.
@@ -299,25 +320,21 @@ updates are available; the tooltip names the count.
 | `Enter` in popup | update all |
 | click an app name | open the installed app |
 
-The popup lists installed apps with updates, not-installed apps and – if needed – a clear warning
-when the VirusTotal key is missing. The upgrade run starts in a floating terminal so progress
-and verification results stay visible.
-
 Manual control:
 
 ```bash
-omarchy plugin list                       # status
+omarchy plugin list
 omarchy plugin enable derfleischmann.artcraft right
 omarchy plugin disable derfleischmann.artcraft
-omarchy-shell derfleischmann.artcraft open     # open popup via IPC
+omarchy-shell derfleischmann.artcraft open
 omarchy-shell derfleischmann.artcraft close
 ```
-
-The plugin also lives in the repository under `plugins/derfleischmann.artcraft/`.
 
 ---
 
 ## Data paths
+
+### Linux
 
 | Content | Path |
 | --- | --- |
@@ -328,31 +345,42 @@ The plugin also lives in the repository under `plugins/derfleischmann.artcraft/`
 | Downloads, icons | `~/.cache/artcraft-hub/` |
 | Installed apps | `~/.local/opt/artcraft/<id>/<version>/` |
 | Launchers | `~/.local/bin/<id>` (symlink to the active version) |
-| Menu entries of the apps | `~/.local/share/applications/ai.storyteller.<id>.desktop` |
-| Icons of the apps | `~/.local/share/icons/hicolor/…/apps/ai.storyteller.<id>.png` |
+| Menu entries | `~/.local/share/applications/ai.storyteller.<id>.desktop` |
+| Icons | `~/.local/share/icons/hicolor/…/apps/ai.storyteller.<id>.png` |
 
-Several versions of an app can live in parallel under `~/.local/opt/artcraft/<id>/`; the symlink
-in `~/.local/bin` points at the active one. Uninstalling removes all versions of the app.
+### Windows
+
+| Content | Path |
+| --- | --- |
+| Configuration | `%APPDATA%\artcraft-hub\config.toml` |
+| Status / installed versions | `%LOCALAPPDATA%\artcraft-hub\state\artcraft-hub\state.json` |
+| Window position/size, last selection | `%LOCALAPPDATA%\artcraft-hub\state\artcraft-hub\window.json` |
+| VirusTotal cache | `%LOCALAPPDATA%\artcraft-hub\state\artcraft-hub\virustotal-cache.json` |
+| Downloads, cache | `%LOCALAPPDATA%\artcraft-hub\` |
+| Installed apps | `%LOCALAPPDATA%\ArtCraft\<id>\<version>\` |
+| Stable launchers | `%LOCALAPPDATA%\ArtCraft\bin\<id>` (junction to the active version) |
+| Start Menu entries | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\ArtCraft\` |
 
 ---
 
 ## Configuration
 
-`~/.config/artcraft-hub/config.toml` (created with mode `0600` on first save):
+Linux: `~/.config/artcraft-hub/config.toml` (mode `0600`). Windows:
+`%APPDATA%\artcraft-hub\config.toml`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `github_token` | `""` | Optional; raises the GitHub limit from 60 to 5,000 requests/hour |
 | `virustotal_api_key` | `""` | Required for installs (or `VIRUSTOTAL_API_KEY`) |
 | `metadata_cache_minutes` | `30` | Lifetime of release metadata |
-| `check_interval_minutes` | `60` | Recommended check interval for hub and plugin |
+| `check_interval_minutes` | `60` | Automatic check interval while the hub is open / plugin polling |
 | `require_sha256sums` | `true` | Reject releases without `SHA256SUMS.txt` |
 | `install_1024_icons` | `true` | Also install the 1024 px PNG from the app repository |
 | `language` | `en` | UI language |
 | `keep_versions` | `2` | Versions kept per app (active + rollback targets) |
 | `parallel_checks` | `4` | Parallel release lookups during status checks |
 | `network_retries` | `3` | Network attempts including the first one |
-| `follow_omarchy_theme` | `true` | Follow the active Omarchy theme in the GUI |
+| `follow_omarchy_theme` | `true` | Follow the active Omarchy theme in the GUI (Linux) |
 | `include_beta_releases` | `false` | Also offer explicit `-beta` releases; RC/nightly/untagged are never offered |
 | `verify_attestations` | `true` | Verify GitHub/Sigstore attestations when present |
 | `require_attestations` | `false` | Fail when a release has no attestation |
@@ -367,8 +395,9 @@ in `~/.local/bin` points at the active one. Uninstalling removes all versions of
 | `vt.max_polls` | `15` | Maximum number of status polls |
 | `vt.allow_unknown` | `false` | Allow unclear results (**not recommended**) |
 
-The key, the GitHub token, `allow_unknown` and `include_beta_releases` (`--include-beta true|false`)
-can be changed via `artcraftctl config`; everything else via editor or in the GUI.
+On Linux the key, GitHub token, `allow_unknown` and `include_beta_releases` can be changed via
+`artcraftctl config`; on Windows (and everything else on Linux) use the hub's **Settings** tab or
+edit the file.
 
 ---
 
@@ -379,24 +408,25 @@ channel-aware: by default only stable semver releases not flagged as pre-release
 candidates, nightly/alpha builds, non-semver/untagged tags and plain tags flagged `prerelease` are
 ignored. When `include_beta_releases` / the **Beta channel** setting is enabled, releases whose
 tag explicitly contains a `beta` pre-release identifier are also eligible. Cached release plans
-are scoped to the channel, so toggling beta never reuses stale results from the other channel.
-As a fallback – for
-example when the API quota is exhausted – the hub queries
+are scoped to the channel and validated, so toggling beta never reuses stale results. As a
+fallback – for example when the API quota is exhausted – the hub queries
 `https://api.storyteller.ai/v1/craft_apps/release_info` once for all apps. Downloads and
 `SHA256SUMS.txt` always come directly from GitHub.
 
-**Installation.** The `tar.gz` is extracted into the cache, every path is checked for traversal
-(no absolute paths, no `..`), and the content is moved to
-`~/.local/opt/artcraft/<id>/<version>/`. Then symlinks in `~/.local/bin`, the desktop file (with
-correct `StartupWMClass` and icon name) and the icons in `hicolor` are created. Finally
-`update-desktop-database` and `gtk-update-icon-cache` run so the apps appear in the Omarchy menu
-immediately.
+**Renderers.** Linux uses eframe/egui with the **glow** backend (OpenGL via glutin). Windows uses
+**wgpu** on **Direct3D 12 only** with a low-latency swapchain (`SurfaceConfig::LOW_LATENCY`:
+AutoVsync + `desired_maximum_frame_latency = 1`, backed by a waitable-object flip-model DXGI
+swapchain). App icons are pre-scaled per physical pixel size with premultiplied-alpha Lanczos3
+resampling so they stay smooth without GPU mipmaps.
 
-**Icons.** Preferably `assets/app-icon/<id>-1024.png` from the respective repository
-(1024×1024, RGBA). If missing, the hub falls back to the icons in the tarball. The GUI caches
-the PNGs under `~/.cache/artcraft-hub/icons/`.
+**Installation.** Linux extracts the verified `tar.gz` transactionally into
+`~/.local/opt/artcraft/<id>/<version>/`, links binaries in `~/.local/bin`, writes a `.desktop` file
+and installs hicolor icons. Windows extracts the portable zip/MSI per-user, creates a stable
+per-app directory junction under `%LOCALAPPDATA%\ArtCraft\bin\<id>` (so file associations and
+shortcuts survive upgrades), and adds a Start Menu shortcut. On both platforms a failed activation
+rolls back to the previous version.
 
-**Status.** `artcraftctl status` reads the local status and cached metadata, so the call is
+**Status.** `artcraftctl status` on Linux reads local status and cached metadata, so the call is
 essentially free for the bar plugin. `--refresh` or `check` force a network query.
 
 ---
@@ -404,7 +434,8 @@ essentially free for the bar plugin. `--refresh` or `check` force a network quer
 ## Troubleshooting
 
 **"VirusTotal key missing" / installs locked.**
-Configure a key: `artcraftctl config --set-vt-key <KEY>`, then `artcraftctl doctor`.
+Linux: `artcraftctl config --set-vt-key <KEY>`, then `artcraftctl doctor`. Windows/Linux GUI: open
+**Settings** and save a key.
 
 **"VirusTotal quota exhausted" or HTTP 429.**
 The public API allows 4 requests/minute and 500/day. The hub throttles itself to one request
@@ -415,22 +446,18 @@ The file differs from `SHA256SUMS.txt` or from the GitHub asset digest. This can
 download – retry. If it persists, do not install and report the release in the app repository.
 
 **"No release" for FigCraft (or other apps).**
-Usually a reached GitHub API limit (60 requests/hour without a token). The release feed does
-not contain FigCraft, so there is no fallback. Solution: `artcraftctl config --set-github-token <TOKEN>`
-or wait. With a token (5,000 requests/hour) this no longer happens.
+Usually a reached GitHub API limit (60 requests/hour without a token). The release feed does not
+contain every app, so there is no fallback. Set a GitHub token in **Settings** (or
+`artcraftctl config --set-github-token <TOKEN>` on Linux) or wait.
 
-**GitHub API limit (HTTP 403).**
-Without a token GitHub allows 60 requests/hour. The feed fallback kicks in automatically;
-optionally set `artcraftctl config --set-github-token <TOKEN>`.
-
-**App does not appear in the menu.**
+**App does not appear in the Linux menu.**
 Run `update-desktop-database ~/.local/share/applications` and
 `gtk-update-icon-cache -f ~/.local/share/icons/hicolor`. Check that `~/.local/bin` is on `PATH`
 and that the desktop file exists under `~/.local/share/applications/`.
 
 **Plugin shows "artcraftctl returned no valid response".**
-`~/.local/bin/artcraftctl` is missing or not executable. Re-run `./scripts/install.sh` and
-verify with `artcraftctl doctor`.
+`~/.local/bin/artcraftctl` is missing or not executable. Re-run `./scripts/install.sh` and verify
+with `artcraftctl doctor`.
 
 **Plugin not in the bar.**
 Check `omarchy plugin list`; activate with
@@ -438,59 +465,82 @@ Check `omarchy plugin list`; activate with
 `~/.config/omarchy/shell.json` under `bar.layout.right`.
 
 **Plugin icon is visible but the popup does not react.**
-A QML error or a stale compiled plugin can leave the icon in place while the panel fails to
-load. Restart the shell with `omarchy-restart-shell` and check
+A QML error or stale compiled plugin can leave the icon in place while the panel fails to load.
+Restart the shell with `omarchy-restart-shell` and check
 `journalctl --user -n 100 | grep -i artcraft` for `Syntax error` or `ReferenceError`.
 
-**GUI does not start under Wayland.**
-Check `WAYLAND_DISPLAY` (`echo $WAYLAND_DISPLAY`). The GUI uses eframe/glow; on systems without
-suitable GL drivers try `LIBGL_ALWAYS_SOFTWARE=1 artcraft-hub`.
+**Linux GUI does not start under Wayland.**
+Check `WAYLAND_DISPLAY` (`echo $WAYLAND_DISPLAY`). The Linux GUI uses eframe/glow (OpenGL); on
+systems without suitable GL drivers try `LIBGL_ALWAYS_SOFTWARE=1 artcraft-hub`.
+
+**Windows GUI does not start.**
+The Windows build renders with wgpu on Direct3D 12 and needs a Direct3D 12 capable GPU with a
+current driver. On startup failure the hub shows a native error dialog explaining that Direct3D 12
+is required. OpenGL/software GL compatibility is not used on Windows.
+
+**Windows app does not appear in the Start Menu.**
+Check that the shortcut exists under
+`%APPDATA%\Microsoft\Windows\Start Menu\Programs\ArtCraft` and re-run the install.
 
 ---
 
 ## Development
 
 ```bash
-cargo build --workspace              # debug
-cargo build --workspace --release    # release
-cargo test --workspace               # tests (49 in artcraft-core, 6 in artcraft-hub)
+cargo build --workspace --release    # Linux workspace (core, hub, ctl)
+cargo test --workspace               # tests (51 in artcraft-core, 8 in artcraft-hub)
 cargo clippy --workspace --all-targets
+
+cargo test -p artcraft-core -p artcraft-hub --locked   # Windows CI test set
+cargo build -p artcraft-hub --release --locked         # Windows hub only
 ```
 
-Releases are automated: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml` and
-publishes a source-only GitHub release with generated notes. The Linux workflow intentionally
-builds nothing — no Linux binary is compiled or attached.
+**Branching and release model:** `main` is the protected stable branch; `dev` is where development
+happens (pushing to `dev` runs no CI); `stable` is an unprotected staging branch. When the next
+version is ready, bump `Cargo.toml` on `dev` and manually run **Release** (`.github/workflows/release.yml`)
+from `dev` with a confirm value and a descriptive title. CI validates `main` and `stable` are
+ancestors of `dev`, runs Linux + Windows tests, builds `artcraft-hub.exe` →
+`artcraft-hub-windows-vX.Y.Z.zip` and `artcraft-hub` + `artcraftctl` →
+`artcraft-hub-linux-vX.Y.Z.tar.gz`, fast-forwards `stable` to the tested commit, and creates a
+**draft** GitHub release with the descriptive title `vX.Y.Z – <your title>`, generated notes and
+both binaries. Review and merge `stable` into `main` via a protected PR, then publish the draft
+release and fast-forward `dev` and `stable` to the new `main` before the next dev cycle. Nothing
+is built on ordinary pushes.
 
 Layout:
 
 ```
 crates/artcraft-core/   catalogue, GitHub, VirusTotal, download, installation, status
-crates/artcraft-hub/    GUI (eframe/egui)
-crates/artcraftctl/     CLI
+  src/install/          unix.rs (tar.gz/.desktop/icons) + windows.rs (portable zip/MSI, links)
+crates/artcraft-hub/    GUI (eframe/egui): glow on Linux, wgpu/DX12 on Windows
+crates/artcraftctl/     Linux CLI
 plugins/                Omarchy bar plugin (QML)
-assets/                 Hub icon
-scripts/                install.sh, uninstall.sh
+assets/                 Hub icon (.svg/.ico), app icons, screenshot
+scripts/                install.sh, uninstall.sh (Linux)
+.github/workflows/      Release (manual dev dispatch → tests, stable, draft release)
 ```
 
 The core logic is free of UI dependencies and is shared by GUI and CLI through
-`ops::{check_all, install, upgrade_all, uninstall, doctor}`.
+`ops::{check_all, install, upgrade_all, uninstall, doctor}`. Platform-specific code is selected
+with `cfg(target_os = "windows")` / `cfg(unix)`; the Windows build pins a patched winit
+(mixed-DPI drag fix) via `[patch.crates-io]` in `Cargo.toml`.
 
 ---
 
-
 ## Version history
 
-- **v0.1.10** – Stable-only updates by default with an opt-in **Beta channel** (explicit `-beta` releases only; RC, nightly, alpha and untagged builds are ignored); channel-scoped release cache; refreshed docs and repository metadata.
+- **v0.2.0 (unreleased)** – Windows renderer moved to wgpu on Direct3D 12 with a low-latency swapchain; Linux keeps glow/OpenGL. App icons are pre-scaled per physical pixel size with high-quality premultiplied-alpha resampling. Cancel/retry with per-app batch progress, scheduled checks + desktop notifications, full on-disk version list with Use & pin and Stable/Beta badges, Markdown release notes, richer security/VirusTotal details, Copy diagnostics, and a startup error dialog for missing Direct3D 12 support. Linux and Windows sources merged into this single repository.
+- **v0.1.10** – Stable-only updates by default with an opt-in **Beta channel** (explicit `-beta` releases only; RC, nightly, alpha and untagged builds are ignored); channel-scoped release cache; Windows 11 mixed-DPI multi-monitor drag fix (pinned winit backport); automated tag release workflow.
 - **v0.1.9** – Remember main and Log window positions/sizes; Hyprland honors the workspace layout (tiling/floating/scrolling); equal-height Info/Security boxes with full-width release notes; responsive 1–4 column masonry grid for Settings cards; symmetric 12 px gaps and padding; UI polish (counts, badges, richer app details, live theme reload, shortcuts).
 - **v0.1.8** – Recognize pre-release (RC) versions as latest (superseded by stable-only selection in v0.1.10).
-- **v0.1.7** – Add AniCraft (2D vector animation); 16 supported apps.
-- **v0.1.6** – Compact, scrollable settings view; open config folder works on Windows.
-- **v0.1.5** – GPG verification warns instead of failing when the signing key is missing.
-- **v0.1.4** – Add MaterialCraft (procedural materials); 15 supported apps.
-- **v0.1.3** – Add TextureCraft (3D texture painting); 14 supported apps.
-- **v0.1.2** – Update-available marker drawn as an arrow instead of a tofu box.
-- **v0.1.1** – Fix unresponsive Omarchy bar plugin.
-- **v0.1.0** – Initial release.
+- **v0.1.7** – Linux: add AniCraft (2D vector animation; 16 apps). Windows: stable per-app junctions so file associations survive upgrades.
+- **v0.1.6** – Compact, scrollable settings view; open config folder works on Windows. Windows: add AniCraft.
+- **v0.1.5** – GPG verification warns instead of failing when the signing key is missing. Windows: compact settings view.
+- **v0.1.4** – Linux: add MaterialCraft (procedural materials; 15 apps). Windows: GPG signing-key warning.
+- **v0.1.3** – Linux: add TextureCraft (3D texture painting; 14 apps). Windows: installs go to `%LOCALAPPDATA%\ArtCraft`; Start Menu shortcut named after the app.
+- **v0.1.2** – Linux: update-available marker drawn as an arrow instead of a tofu box. Windows: portable-zip layout handling; hidden PowerShell; no console popup.
+- **v0.1.1** – Linux: fix unresponsive Omarchy bar plugin. Windows: GUI subsystem (no console window); embedded icon.
+- **v0.1.0** – Initial Linux release; first Windows build.
 
 ## License
 
