@@ -331,11 +331,11 @@ Uninstall (Linux): `./scripts/uninstall.sh [--apps] [--purge]`.
 ## Recent changes (summary)
 
 Version history: v0.1.0 initial · v0.1.10 stable/beta channels + release workflow ·
-v0.2.0 Windows wgpu/DX12 renderer + monorepo merge · v0.3.0 (unreleased) frosted glass UI +
+v0.2.0 Windows wgpu/DX12 renderer + monorepo merge · v0.3.0 frosted glass UI +
 wording/disclaimer + performance/accessibility pass. Workspace version is **0.3.0**
-(latest published tag: `v0.2.0`).
+(latest published tag: `v0.3.0`).
 
-- **v0.3.0 (unreleased):** Frosted Glass UI (gradient backdrop, translucent glass tokens from
+- **v0.3.0:** Frosted Glass UI (gradient backdrop, translucent glass tokens from
   Omarchy theme, 16 px cards, shadows, accent chips/rows, floating scrollbars), wording pass +
   independence disclaimer (sidebar footer/tooltip, Settings subtitle; README top),
   performance optimizations (shared GitHub HTTP agent, work-stealing `run_ordered`, adaptive
